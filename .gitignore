@@ -1,0 +1,11 @@
+**/bin/
+**/obj/
+.vs/
+data/
+artifacts/
+.runtime/
+*.user
+tools/local-feed/
+tools/*.zip
+tools/dotnet-install.ps1
+work/

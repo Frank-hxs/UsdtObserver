@@ -1,0 +1,34 @@
+<UserControl x:Class="Observer.Desktop.WalletGenerationPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Border Background="#141E30" CornerRadius="12" Padding="24" Margin="0,16,0,0">
+        <StackPanel>
+            <TextBlock Text="自有 TRON 钱包" FontSize="20"/>
+            <TextBlock Text="{Binding GenerationDescription}"
+                       Foreground="#A9B7CB" TextWrapping="Wrap" Margin="0,8,0,12"/>
+            <TextBlock Text="{Binding GenerationSettings}" Foreground="#8FA5BF" TextWrapping="Wrap" Margin="0,0,0,12"/>
+            <TextBlock Text="{Binding Summary}" FontSize="22" Foreground="#67E8C3" Margin="0,0,0,6"/>
+            <TextBlock Text="{Binding Status}" TextWrapping="Wrap" Foreground="#F4C77B" Margin="0,0,0,12"/>
+            <TextBlock Text="{Binding StorageTitle}" Foreground="#8FA5BF" Margin="0,0,0,4"/>
+            <TextBox Text="{Binding DatabaseLocation,Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="180" VerticalScrollBarVisibility="Auto"
+                     AutomationProperties.Name="钱包库位置" Background="#0C1220" Foreground="#CBD5E1"/>
+            <TextBlock Text="最近保存的公开地址" Foreground="#8FA5BF" Margin="0,12,0,4"/>
+            <TextBox Text="{Binding LastAddress,Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap"
+                     AutomationProperties.Name="最近生成的钱包公开地址" Background="#0C1220" Foreground="#CBD5E1"/>
+            <WrapPanel Margin="0,14,0,0">
+                <Button x:Name="StartGenerationButton" Content="开始生成" Command="{Binding StartCommand}"
+                        IsEnabled="{Binding CanStart}" Margin="0,0,8,8"/>
+                <Button x:Name="StopGenerationButton" Content="停止生成" Command="{Binding StopCommand}"
+                        IsEnabled="{Binding CanStop}" Background="#26354B" Foreground="#CBD5E1" Margin="0,0,8,8"/>
+                <Button x:Name="BackupVaultButton" Content="{Binding BackupLabel}" Command="{Binding BackupCommand}"
+                        IsEnabled="{Binding CanBackup}" Background="#26354B" Foreground="#CBD5E1" Margin="0,0,8,8"/>
+                <Button Content="复制公开地址" Command="{Binding CopyAddressCommand}"
+                        IsEnabled="{Binding HasAddress}" Background="#26354B" Foreground="#CBD5E1" Margin="0,0,8,8"/>
+            </WrapPanel>
+            <ProgressBar IsIndeterminate="True" Height="4" Margin="0,4,0,8"
+                         Visibility="{Binding IsBusy,Converter={StaticResource BoolVisibility}}"/>
+            <TextBlock Text="{Binding StorageNotice}"
+                       Foreground="#8FA5BF" TextWrapping="Wrap"/>
+        </StackPanel>
+    </Border>
+</UserControl>

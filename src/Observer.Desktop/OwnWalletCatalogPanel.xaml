@@ -1,0 +1,51 @@
+<UserControl x:Class="Observer.Desktop.OwnWalletCatalogPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Border Background="#141E30" CornerRadius="12" Padding="24" Margin="0,16,0,0">
+        <StackPanel>
+            <TextBlock Text="自有钱包地址目录" FontSize="18"/>
+            <Label Content="查找完整 TRON 地址" Target="{Binding ElementName=ExactAddressInput}" Foreground="#BDCCDD" Padding="0" Margin="0,12,0,4"/>
+            <DockPanel MaxWidth="720" HorizontalAlignment="Stretch" Margin="0,0,0,4">
+                <Button x:Name="FindOwnAddress" DockPanel.Dock="Right" Content="查找地址" Command="{Binding SearchCommand}" IsEnabled="{Binding CanSearch}" Margin="8,0,0,0"/>
+                <TextBox x:Name="ExactAddressInput" Text="{Binding SearchAddress,UpdateSourceTrigger=PropertyChanged}" MaxLength="96" FontFamily="Consolas" VerticalContentAlignment="Center" AutomationProperties.Name="完整 TRON 钱包地址">
+                    <TextBox.InputBindings><KeyBinding Key="Return" Command="{Binding SearchCommand}"/></TextBox.InputBindings>
+                </TextBox>
+            </DockPanel>
+            <TextBlock x:Name="ExactAddressResult" Text="{Binding SearchResult}" Foreground="#81E0C5" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+            <StackPanel Visibility="{Binding HasSearchPrivateKey,Converter={StaticResource BoolVisibility}}" Margin="0,8,0,0">
+                <Label Content="该地址的私钥" Target="{Binding ElementName=ExactAddressPrivateKey}" Foreground="#BDCCDD" Padding="0" Margin="0,0,0,4"/>
+                <TextBox x:Name="ExactAddressPrivateKey" Text="{Binding SearchPrivateKey,Mode=OneWay}" IsReadOnly="True" IsUndoEnabled="False"
+                         FontFamily="Consolas" TextWrapping="Wrap" SpellCheck.IsEnabled="False" AutomationProperties.Name="该地址的私钥"/>
+            </StackPanel>
+            <TextBlock Text="输入完整地址。查到软件生成的明文钱包时，会同时显示该地址的私钥。"
+                       Foreground="#A9B7CB" TextWrapping="Wrap" Margin="0,10,0,12"/>
+            <TextBox Text="{Binding DatabaseLocation,Mode=OneWay}" IsReadOnly="True" MaxHeight="180" VerticalScrollBarVisibility="Auto"
+                     AutomationProperties.Name="独立地址目录路径" TextWrapping="Wrap"
+                     Background="#0C1220" Foreground="#CBD5E1" Padding="10"/>
+            <TextBlock Text="{Binding Summary}" TextWrapping="Wrap" Foreground="#CBD5E1" Margin="0,12,0,4"/>
+            <TextBlock Text="{Binding Status}" TextWrapping="Wrap" Foreground="#F4C77B" Margin="0,0,0,12"
+                       AutomationProperties.LiveSetting="Polite"/>
+            <WrapPanel>
+                <Button x:Name="RetryCatalogConnectionButton" Content="重试连接"
+                        Command="{Binding RetryConnectionCommand}" IsEnabled="{Binding CanRetryConnection}"
+                        Visibility="{Binding ShowConnectionRetry,Converter={StaticResource BoolVisibility}}" Margin="0,0,8,8"/>
+                <Button x:Name="InitializeCatalogButton" Content="初始化独立目录"
+                        Command="{Binding InitializeCommand}" IsEnabled="{Binding CanStart}" Margin="0,0,8,8"/>
+                <Button x:Name="CheckCatalogButton" Content="检查目录"
+                        Command="{Binding CheckCommand}" IsEnabled="{Binding CanCheck}" Margin="0,0,8,8"/>
+                <Button x:Name="RebuildSuffixIndexButton" Content="核对并补齐后缀索引（可选）"
+                        Command="{Binding RebuildSuffixIndexCommand}" IsEnabled="{Binding CanRebuildSuffixIndex}"
+                        Visibility="{Binding SupportsSuffixIndex,Converter={StaticResource BoolVisibility}}"
+                        ToolTip="新地址保存后会自动尝试写入索引。需要核对已有地址时可使用此按钮，核对数包含已有索引的地址。"
+                        ToolTipService.ShowOnDisabled="True" Margin="0,0,8,8"/>
+                <Button x:Name="StopCatalogButton" Content="停止当前操作"
+                        Command="{Binding StopCommand}" IsEnabled="{Binding CanStop}"
+                        Background="#26354B" Foreground="#CBD5E1" Margin="0,0,8,8"/>
+            </WrapPanel>
+            <ProgressBar IsIndeterminate="True" Height="4" Margin="0,4,0,8"
+                         Visibility="{Binding IsBusy,Converter={StaticResource BoolVisibility}}"/>
+            <TextBlock Text="目录操作拥有独立的启停状态。现有数据清理和监控备份不包含此目录。"
+                       Foreground="#8FA5BF" TextWrapping="Wrap"/>
+        </StackPanel>
+    </Border>
+</UserControl>

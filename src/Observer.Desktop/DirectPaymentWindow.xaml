@@ -1,0 +1,64 @@
+<Window x:Class="Observer.Desktop.DirectPaymentWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="确认转账" Width="598" MinWidth="480" MaxHeight="700" SizeToContent="Height" WindowStartupLocation="CenterOwner"
+        Background="#0C1220" Foreground="#E6EFF9" FontFamily="Microsoft YaHei UI" FontSize="14"
+        Loaded="OnLoaded" Closing="OnClosing" Closed="OnClosed">
+    <Window.Resources><ResourceDictionary><ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="Theme.xaml"/>
+    </ResourceDictionary.MergedDictionaries></ResourceDictionary></Window.Resources>
+    <DockPanel Margin="20,16">
+      <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+        <TextBlock x:Name="Feedback" Foreground="#F2CC86" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+        <WrapPanel HorizontalAlignment="Right" Margin="0,8,0,0">
+            <Button x:Name="CloseAction" Content="取消" Click="CloseClick" Background="#26354B" Foreground="#DFE7F0" Margin="0,0,8,0"/>
+            <Button x:Name="Continue" Content="确认并执行" Click="ContinueClick" PreviewMouseLeftButtonDown="OnActionPress" IsEnabled="False"/>
+        </WrapPanel>
+      </StackPanel>
+      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+       <StackPanel>
+        <TextBlock x:Name="Heading" Text="确认主钱包转账" FontWeight="SemiBold" FontSize="23" Foreground="#EAF4FA"/>
+        <TextBlock Text="TRON 主网  ·  USDT" Margin="0,4,0,14" Foreground="#87DCC6"/>
+        <Border Padding="12,9" CornerRadius="6" Background="#192E3B" BorderThickness="1" BorderBrush="#345763">
+            <StackPanel>
+                <TextBlock Text="付款主钱包" Foreground="#8DDDCB"/>
+                <TextBlock x:Name="WalletName" Text="正在读取默认钱包…" Margin="0,3" FontWeight="SemiBold"/>
+                <TextBox x:Name="FromAddress" IsReadOnly="True" FontFamily="Consolas" FontSize="15" Padding="0" MinHeight="22"
+                         Background="Transparent" BorderThickness="0" AutomationProperties.Name="完整付款地址"/>
+            </StackPanel>
+        </Border>
+        <StackPanel x:Name="Inputs" Margin="0,12,0,0">
+            <Label Content="完整收款地址" Target="{Binding ElementName=Recipient}" Foreground="#BDCCDD" Padding="0,0,0,4"/>
+            <TextBox x:Name="Recipient" AutomationProperties.Name="完整收款地址" FontFamily="Consolas" MaxLength="100" TextChanged="InputsChanged"/>
+            <Grid Margin="0,12,0,0">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <StackPanel><Label Content="转账金额（USDT）" Target="{Binding ElementName=Amount}" Foreground="#BDCCDD" Padding="0,0,0,4"/>
+                    <TextBox x:Name="Amount" MaxLength="30" AutomationProperties.Name="USDT 转账金额" TextChanged="InputsChanged"/></StackPanel>
+                <StackPanel Grid.Column="2"><Label Content="能量费上限（TRX）" Target="{Binding ElementName=Fee}" Foreground="#BDCCDD" Padding="0,0,0,4"/>
+                    <TextBox x:Name="Fee" Text="30" MaxLength="20" AutomationProperties.Name="能量费上限" TextChanged="InputsChanged"/></StackPanel>
+            </Grid>
+        </StackPanel>
+        <TextBlock x:Name="Policy" Visibility="Collapsed" FontSize="12" Foreground="#BDCCDD" TextWrapping="Wrap" Margin="0,6,0,0"/>
+        <Border Padding="12,9" CornerRadius="6" Margin="0,12,0,0" Background="#172538" BorderThickness="1" BorderBrush="#34465F">
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <TextBlock Text="预计网络费" FontWeight="SemiBold"/>
+                <TextBlock Grid.Column="1" x:Name="TotalCost" Text="待估算" HorizontalAlignment="Right" FontWeight="SemiBold" Foreground="#8AE6CD"/>
+                <TextBlock Grid.Row="1" Text="能量费" Margin="0,6,0,0" Foreground="#BDCCDD"/>
+                <TextBlock Grid.Row="1" Grid.Column="1" x:Name="EnergyCost" Text="—" Margin="8,6,0,0" TextAlignment="Right" TextWrapping="Wrap"/>
+                <TextBlock Grid.Row="2" Text="带宽费" Margin="0,4,0,0" Foreground="#BDCCDD"/>
+                <TextBlock Grid.Row="2" Grid.Column="1" x:Name="BandwidthCost" Text="—" Margin="8,4,0,0" TextAlignment="Right" TextWrapping="Wrap"/>
+                <TextBlock Grid.Row="3" Grid.ColumnSpan="2" x:Name="FeeStatus" Margin="0,7,0,0" FontSize="12" Foreground="#B7C8D8"
+                           TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" Text="填写收款地址和金额后自动估算。"/>
+                <Button Grid.Row="4" Grid.ColumnSpan="2" x:Name="Rental" Content="租赁能量 · TRON4U" HorizontalAlignment="Left"
+                        Background="#274552" Foreground="#B5F3E4" Margin="0,8,0,0" IsEnabled="False" Click="RentalClick"/>
+            </Grid>
+        </Border>
+        <StackPanel x:Name="Receipt" Visibility="Collapsed" Margin="0,12,0,0">
+            <TextBlock Text="交易哈希" Foreground="#BDCCDD" Margin="0,0,0,4"/>
+            <TextBox x:Name="Hash" IsReadOnly="True" FontFamily="Consolas" TextWrapping="Wrap" AutomationProperties.Name="普通转账交易哈希"/>
+        </StackPanel>
+       </StackPanel>
+      </ScrollViewer>
+    </DockPanel>
+</Window>

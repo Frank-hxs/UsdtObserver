@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+ <PropertyGroup><OutputType>WinExe</OutputType><TargetFramework>net9.0-windows</TargetFramework><UseWPF>true</UseWPF><UseWindowsForms>true</UseWindowsForms><RuntimeFrameworkVersion>9.0.20</RuntimeFrameworkVersion></PropertyGroup>
+ <ItemGroup><Using Remove="System.Windows.Forms"/><Using Remove="System.Drawing"/><ProjectReference Include="../../src/Observer.Desktop/Observer.Desktop.csproj"/></ItemGroup>
+ <Import Project="../WalletWorkerContent.targets"/>
+</Project>

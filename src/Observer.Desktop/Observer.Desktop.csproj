@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+    <Content Include="橘子.ico" />
+    <ProjectReference Include="..\Observer.Infrastructure\Observer.Infrastructure.csproj" />
+    <ProjectReference Include="..\Observer.Core\Observer.Core.csproj" />
+    <ProjectReference Include="..\Observer.WalletWorker\Observer.WalletWorker.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="ZXing.Net" Version="0.16.11" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationIcon>橘子.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <Import Project="..\..\tools\WalletWorkerContent.targets" />
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' Or '$(Configuration)' == 'Release' Or '$(Configuration)' == 'DirectDesktop'">
+    <VersionPrefix>0.21.3</VersionPrefix>
+    <Version>$(VersionPrefix)</Version>
+    <AssemblyVersion>0.21.0.0</AssemblyVersion>
+    <FileVersion>$(VersionPrefix).0</FileVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="DisbursementConfirmWindow.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(Configuration)' == 'Monitoring'">
+    <Compile Remove="DisbursementViewModel.cs;DisbursementView.xaml.cs;DisbursementObservationLog.cs;DisbursementSettingsWindow.cs;DisbursementExecuteWindow.cs;ShellViewModel.Disbursement.cs;Tron4u\SilentEnergyRental.cs" />
+    <Page Remove="DisbursementView.xaml" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(Configuration)' != 'Monitoring'">
+    <Compile Remove="MonitoringEdition\**\*.cs" />
+    <Page Remove="MonitoringEdition\**\*.xaml" />
+  </ItemGroup>
+
+</Project>

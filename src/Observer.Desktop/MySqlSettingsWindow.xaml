@@ -1,0 +1,150 @@
+<Window x:Class="Observer.Desktop.MySqlSettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="MySQL 连接设置" Width="820" Height="860" MinWidth="680" MinHeight="620"
+        WindowStartupLocation="CenterOwner" Background="#0C1220" Foreground="#D9E4EF"
+        FontFamily="Microsoft YaHei UI" FontSize="14" PreviewKeyDown="Window_PreviewKeyDown">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/Observer.Desktop;component/Theme.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+            <Style x:Key="FieldLabel" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="#A9B7CB"/>
+                <Setter Property="Margin" Value="0,12,0,6"/>
+            </Style>
+            <Style TargetType="PasswordBox">
+                <Setter Property="Background" Value="#1D2A40"/>
+                <Setter Property="Foreground" Value="#D9E4EF"/>
+                <Setter Property="CaretBrush" Value="#67E8C3"/>
+                <Setter Property="BorderBrush" Value="#34465F"/>
+                <Setter Property="Padding" Value="9,7"/>
+                <Setter Property="MinHeight" Value="36"/>
+            </Style>
+        </ResourceDictionary>
+    </Window.Resources>
+    <Grid Margin="24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel Margin="0,0,0,16">
+            <TextBlock Text="MySQL 连接设置" FontSize="26" Foreground="#ECF4FC"/>
+            <TextBlock Text="保存为待生效配置，运行中的应用需重启后使用新连接。"
+                       Foreground="#A9B7CB" TextWrapping="Wrap" Margin="0,8,0,0"/>
+        </StackPanel>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="0,0,12,0">
+                <Border Background="#141E30" CornerRadius="10" Padding="16" Margin="0,0,0,14">
+                    <StackPanel>
+                        <TextBlock Text="当前生效" Foreground="#8FA5BF"/>
+                        <TextBlock x:Name="MySqlCurrentSummary" TextWrapping="Wrap" Margin="0,5,0,12"/>
+                        <TextBlock Text="待生效" Foreground="#8FA5BF"/>
+                        <TextBlock x:Name="MySqlPendingSummary" TextWrapping="Wrap" Margin="0,5,0,0" Foreground="#F4C77B"/>
+                    </StackPanel>
+                </Border>
+                <Border Background="#262434" CornerRadius="8" Padding="14" Margin="0,0,0,14">
+                    <TextBlock Text="修改服务器或库名只会切换连接，已有监控记录和钱包数据不会自动搬迁。连接到空库时会显示为空，原库数据仍保留在原位置。"
+                               Foreground="#F4C77B" TextWrapping="Wrap"/>
+                </Border>
+                <TextBlock x:Name="MySqlEditingSource" Foreground="#67E8C3" TextWrapping="Wrap" Margin="0,0,0,2"/>
+                <StackPanel x:Name="MySqlFieldsPanel">
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="20"/><ColumnDefinition Width="130"/></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <TextBlock Text="主机" Style="{StaticResource FieldLabel}"/>
+                        <TextBox x:Name="MySqlHostInput" Grid.Row="1" MaxLength="253" AutomationProperties.Name="MySQL 主机" TextChanged="ConnectionField_TextChanged"/>
+                        <TextBlock Grid.Column="2" Text="端口" Style="{StaticResource FieldLabel}"/>
+                        <TextBox x:Name="MySqlPortInput" Grid.Row="1" Grid.Column="2" MaxLength="5" AutomationProperties.Name="MySQL 端口" TextChanged="ConnectionField_TextChanged"/>
+                    </Grid>
+                    <TextBlock Text="用户名" Style="{StaticResource FieldLabel}"/>
+                    <TextBox x:Name="MySqlUserInput" MaxLength="32" AutomationProperties.Name="MySQL 用户名" TextChanged="ConnectionField_TextChanged"/>
+                    <TextBlock Text="密码" Style="{StaticResource FieldLabel}"/>
+                    <PasswordBox x:Name="MySqlPasswordInput" MaxLength="1024" PasswordChanged="PasswordInput_PasswordChanged"
+                                 AutomationProperties.Name="MySQL 密码，留空沿用已保存密码"/>
+                    <CheckBox x:Name="MySqlExplicitEmptyPassword" Content="显式使用空密码" Foreground="#D9E4EF"
+                              Margin="0,10,0,5" Checked="ExplicitEmptyPassword_Changed" Unchecked="ExplicitEmptyPassword_Changed"
+                              AutomationProperties.Name="显式使用 MySQL 空密码"/>
+                    <TextBlock x:Name="MySqlPasswordHint" Foreground="#8FA5BF" TextWrapping="Wrap"/>
+                    <TextBlock Text="监控库与自有钱包库" FontSize="17" Margin="0,22,0,2"/>
+                    <TextBlock Text="监控库保存监控与交易，地址目录库保存公开地址，钱包库保存自有钱包及私钥。"
+                               Foreground="#A9B7CB" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                    <TextBlock Text="库名以字母开头，可包含字母、数字和下划线，最多 64 个字符。"
+                               Foreground="#8FA5BF" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                    <TextBlock Text="监控库" Style="{StaticResource FieldLabel}"/>
+                    <TextBox x:Name="MySqlMonitorDatabaseInput" MaxLength="64" AutomationProperties.Name="MySQL 监控库名" TextChanged="ConnectionField_TextChanged"/>
+                    <TextBlock Text="地址目录库" Style="{StaticResource FieldLabel}"/>
+                    <TextBox x:Name="MySqlCatalogDatabaseInput" MaxLength="64" AutomationProperties.Name="MySQL 地址目录库名" TextChanged="ConnectionField_TextChanged"/>
+                    <TextBlock Text="钱包库" Style="{StaticResource FieldLabel}"/>
+                    <TextBox x:Name="MySqlWalletDatabaseInput" MaxLength="64" AutomationProperties.Name="MySQL 钱包库名" TextChanged="ConnectionField_TextChanged"/>
+                    <TextBlock x:Name="MySqlWalletMode" Foreground="#8FA5BF" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                    <Border Background="#141E30" CornerRadius="10" Padding="16" Margin="0,20,0,0">
+                        <StackPanel>
+                            <TextBlock Text="自有钱包分库与生成" FontSize="18" Foreground="#67E8C3"/>
+                            <TextBlock Text="原目录库和钱包库保留为 0 号分片，已有钱包继续保留。新分片使用 _s01、_s02 等库名。监控库独立运行。"
+                                       Foreground="#A9B7CB" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <TextBlock Text="分片数量" Style="{StaticResource FieldLabel}"/>
+                                <TextBox x:Name="MySqlWalletShardCountInput" Grid.Row="1" MaxLength="2" AutomationProperties.Name="自有钱包分片数量" TextChanged="ConnectionField_TextChanged"/>
+                                <TextBlock Grid.Column="2" Text="每批生成数量" Style="{StaticResource FieldLabel}"/>
+                                <TextBox x:Name="MySqlWalletBatchSizeInput" Grid.Row="1" Grid.Column="2" MaxLength="3" AutomationProperties.Name="钱包每批生成数量" TextChanged="ConnectionField_TextChanged"/>
+                                <TextBlock Grid.Row="2" Text="同时写入分片数" Style="{StaticResource FieldLabel}"/>
+                                <TextBox x:Name="MySqlWalletConcurrencyInput" Grid.Row="3" MaxLength="1" AutomationProperties.Name="钱包最大写入并发数" TextChanged="ConnectionField_TextChanged"/>
+                                <TextBlock Grid.Row="2" Grid.Column="2" Text="批次间隔（毫秒）" Style="{StaticResource FieldLabel}"/>
+                                <TextBox x:Name="MySqlWalletBatchDelayInput" Grid.Row="3" Grid.Column="2" MaxLength="4" AutomationProperties.Name="钱包批次间隔毫秒" TextChanged="ConnectionField_TextChanged"/>
+                            </Grid>
+                            <TextBlock Text="分片数量：1、2、4、8、16、32 或 64；每批：16–100；并发：1–4；间隔：100–5000 毫秒。"
+                                       Foreground="#8FA5BF" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                            <TextBlock x:Name="MySqlShardCountHint" Foreground="#F4C77B" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                            <TextBlock Text="同一服务器上的分片共享 CPU、内存和磁盘。增加分片不会按比例增加性能；较小并发和较长间隔可减少对监控的资源争用。"
+                                       Foreground="#A9B7CB" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                            <Expander Header="查看实际库名" Foreground="#CBD5E1" Margin="0,12,0,0">
+                                <TextBox x:Name="MySqlShardPreview" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="220" VerticalScrollBarVisibility="Auto"
+                                         AutomationProperties.Name="钱包分片库名预览" Margin="0,8,0,0"/>
+                            </Expander>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+                <TextBlock Text="初始化空库会创建本程序所需的表；已有未知结构的数据库会被拒绝。"
+                           Foreground="#A9B7CB" TextWrapping="Wrap" Margin="0,18,0,12"/>
+                <Border Background="#141E30" CornerRadius="10" Padding="14" Margin="0,0,0,12">
+                    <StackPanel>
+                        <TextBlock x:Name="MySqlConnectionStatus" Foreground="#F4C77B" TextWrapping="Wrap"
+                                   AutomationProperties.Name="MySQL 配置操作状态"/>
+                        <ProgressBar x:Name="MySqlOperationProgress" IsIndeterminate="True" Height="4" Margin="0,12,0,0" Visibility="Collapsed"/>
+                        <ItemsControl x:Name="MySqlTargetResults" Margin="0,10,0,0">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Margin="0,6,0,5">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                            <TextBlock Text="{Binding Title}" TextWrapping="Wrap"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding Status}" Foreground="{Binding StatusBrush}" Margin="16,0,0,0"/>
+                                        </Grid>
+                                        <TextBlock Text="{Binding Detail}" Foreground="#8FA5BF" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+                <TextBlock Text="待生效配置文件" Foreground="#8FA5BF" Margin="0,0,0,5"/>
+                <TextBox x:Name="MySqlPendingPath" IsReadOnly="True" IsReadOnlyCaretVisible="True" TextWrapping="Wrap"
+                         AutomationProperties.Name="MySQL 待生效配置文件路径" Margin="0,0,0,10"/>
+            </StackPanel>
+        </ScrollViewer>
+        <WrapPanel Grid.Row="2" Margin="0,16,0,0">
+            <Button x:Name="MySqlTestButton" Content="测试连接" Click="TestButton_Click" Padding="14,10" Margin="0,0,8,8"/>
+            <Button x:Name="MySqlInitializeButton" Content="初始化空库" Click="InitializeButton_Click" Padding="14,10" Margin="0,0,8,8"
+                    Background="#26354B" Foreground="#D9E4EF"/>
+            <Button x:Name="MySqlSaveButton" Content="保存待生效配置" Click="SaveButton_Click" IsDefault="True" Padding="14,10" Margin="0,0,8,8"/>
+            <Button x:Name="MySqlCancelOperationButton" Content="取消操作" Click="CancelOperationButton_Click" Padding="14,10" Margin="0,0,8,8"
+                    Background="#493038" Foreground="#FFB4B4" Visibility="Collapsed"/>
+            <Button x:Name="MySqlCancelButton" Content="取消" Click="CancelButton_Click" Padding="14,10" Margin="0,0,0,8"
+                    Background="#26354B" Foreground="#D9E4EF"/>
+        </WrapPanel>
+    </Grid>
+</Window>

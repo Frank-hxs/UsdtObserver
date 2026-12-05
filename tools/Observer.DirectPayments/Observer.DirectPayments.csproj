@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <StartupObject>Observer.DirectPayments.Program</StartupObject>
+    <AssemblyName>澄镜-普通转账</AssemblyName>
+    <ApplicationIcon>../../src/Observer.Desktop/橘子.ico</ApplicationIcon>
+    <DefineConstants>$(DefineConstants);MONITORING_EDITION</DefineConstants>
+    <DesktopSource>../../src/Observer.Desktop</DesktopSource>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms"/>
+    <Using Remove="System.Drawing"/>
+    <PackageReference Include="ZXing.Net" Version="0.16.11"/>
+    <ProjectReference Include="../../src/Observer.Infrastructure/Observer.Infrastructure.csproj" AdditionalProperties="Configuration=Monitoring"/>
+    <ProjectReference Include="../../src/Observer.Core/Observer.Core.csproj"/>
+    <Compile Include="$(DesktopSource)/AsyncCommand.cs;$(DesktopSource)/BindableModel.cs;$(DesktopSource)/CellTextConverter.cs;$(DesktopSource)/CursorList.cs;$(DesktopSource)/PageButtons.xaml.cs;$(DesktopSource)/QrKeyDecoder.cs;$(DesktopSource)/MainWallet*.cs;$(DesktopSource)/DirectPaymentWindow.xaml.cs;$(DesktopSource)/WalletTransferHistoryView*.cs" Link="%(Filename)%(Extension)"/>
+    <Page Include="$(DesktopSource)/Theme.xaml;$(DesktopSource)/PageButtons.xaml;$(DesktopSource)/MainWallet*.xaml;$(DesktopSource)/DirectPaymentWindow.xaml;$(DesktopSource)/WalletTransferHistoryView.xaml" Link="%(Filename)%(Extension)"/>
+    <Compile Include="$(DesktopSource)/Tron4u/*.cs" Link="Tron4u/%(Filename)%(Extension)"/>
+    <Page Include="$(DesktopSource)/Tron4u/*.xaml" Link="Tron4u/%(Filename)%(Extension)"/>
+  </ItemGroup>
+</Project>

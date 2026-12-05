@@ -1,0 +1,25 @@
+<UserControl x:Class="Observer.Desktop.DisbursementView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:Observer.Desktop">
+  <Grid>
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <TextBlock Text="历史台账" FontSize="25" Foreground="#67E8C3" Margin="0,0,0,6"/>
+    <StackPanel Grid.Row="1" Margin="0,0,0,12">
+      <TextBlock Text="{Binding Status}" Foreground="#A9B7CB" TextWrapping="Wrap"/>
+      <TextBlock Margin="0,4,0,0" Foreground="#B8DAD8" TextWrapping="Wrap"><Run Text="当前对账主钱包　"/><Run Text="{Binding DataContext.MainWallets.TaskReviewWalletText,RelativeSource={RelativeSource AncestorType=Window},Mode=OneWay}"/></TextBlock>
+    </StackPanel>
+    <DataGrid Grid.Row="2" ItemsSource="{Binding Pages.Rows}" IsReadOnly="True" AutoGenerateColumns="False">
+      <DataGrid.Columns>
+        <DataGridTextColumn Header="记录号" Binding="{Binding Id}" Width="85"/>
+        <DataGridTextColumn Header="创建时间" Binding="{Binding Created}" Width="155"/>
+        <DataGridTextColumn Header="状态" Binding="{Binding State}" Width="85"/>
+        <DataGridTextColumn Header="金额（USDT）" Binding="{Binding Amount}" Width="135"/>
+        <DataGridTextColumn Header="任务核验主钱包" Binding="{Binding LastWalletCheck.Description,TargetNullValue=当时未记录,FallbackValue=当时未记录}" Width="315"/>
+        <DataGridTextColumn Header="第一笔交易哈希" Binding="{Binding FirstHash}" Width="246"/>
+        <DataGridTextColumn Header="第二笔交易哈希" Binding="{Binding SecondHash}" Width="246"/>
+      </DataGrid.Columns>
+    </DataGrid>
+    <local:PageButtons Grid.Row="3" DataContext="{Binding Pages}"/>
+  </Grid>
+</UserControl>

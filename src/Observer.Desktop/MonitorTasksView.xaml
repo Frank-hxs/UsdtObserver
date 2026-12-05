@@ -1,0 +1,103 @@
+<UserControl x:Class="Observer.Desktop.MonitorTasksView"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:local="clr-namespace:Observer.Desktop" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <UserControl.Resources>
+  <Style x:Key="TaskCheck" TargetType="CheckBox">
+   <Setter Property="Foreground" Value="#67E8C3"/><Setter Property="VerticalAlignment" Value="Center"/>
+   <Setter Property="HorizontalAlignment" Value="Center"/><Setter Property="Padding" Value="5"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
+    <Border Background="Transparent" Padding="{TemplateBinding Padding}">
+     <Border x:Name="Box" Width="18" Height="18" CornerRadius="4" BorderBrush="#839BB6" BorderThickness="1.5" Background="#101A2B">
+      <TextBlock x:Name="Mark" Text="✓" FontSize="13" FontWeight="Bold" Foreground="#0C1220" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+     </Border>
+    </Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsChecked" Value="True"><Setter TargetName="Box" Property="Background" Value="#67E8C3"/><Setter TargetName="Box" Property="BorderBrush" Value="#67E8C3"/><Setter TargetName="Mark" Property="Visibility" Value="Visible"/></Trigger>
+     <Trigger Property="IsChecked" Value="{x:Null}"><Setter TargetName="Mark" Property="Text" Value="−"/><Setter TargetName="Mark" Property="Foreground" Value="#67E8C3"/><Setter TargetName="Mark" Property="Visibility" Value="Visible"/></Trigger>
+     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="White"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="TaskMenu" TargetType="ContextMenu">
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ContextMenu">
+    <Border Background="#1D2A40" BorderBrush="#34465F" BorderThickness="1" CornerRadius="8" Padding="5"><ItemsPresenter/></Border>
+   </ControlTemplate></Setter.Value></Setter>
+   <Style.Resources>
+    <Style TargetType="MenuItem">
+     <Setter Property="Foreground" Value="#D9E4EF"/>
+     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="MenuItem">
+      <Border x:Name="Item" Background="Transparent" CornerRadius="4" Padding="14,8"><ContentPresenter ContentSource="Header" RecognizesAccessKey="True"/></Border>
+      <ControlTemplate.Triggers><Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Item" Property="Background" Value="#23434F"/></Trigger><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger></ControlTemplate.Triggers>
+     </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="Separator"><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Separator"><Border Height="1" Background="#34465F" Margin="8,4"/></ControlTemplate></Setter.Value></Setter></Style>
+   </Style.Resources>
+  </Style>
+ </UserControl.Resources>
+ <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+  <StackPanel Margin="0,14,0,12">
+   <DockPanel Margin="0,0,0,9"><TextBlock Text="监控地址与同步进度" FontSize="18" DockPanel.Dock="Left"/><TextBlock Text="{Binding SelectionSummary}" Foreground="#67E8C3" HorizontalAlignment="Right" VerticalAlignment="Center"/></DockPanel>
+   <WrapPanel IsEnabled="{Binding TaskControlsEnabled}">
+    <Button Content="开始所勾选任务" Command="{Binding StartCommand}" Padding="16,9" Margin="0,0,8,6" ToolTip="仅启动勾选任务；新勾选项需要点击此按钮才会开始"/>
+    <Button Content="暂停全部" Command="{Binding StopCommand}" Padding="14,9" Margin="0,0,8,6" Background="#26354B" Foreground="#CBD5E1"/>
+    <Button Content="全选" Command="{Binding CheckAllCommand}" Padding="12,9" Margin="0,0,8,6" Background="#26354B" Foreground="#CBD5E1"/>
+    <Button Content="清空勾选" Command="{Binding ClearChecksCommand}" Padding="12,9" Margin="0,0,8,6" Background="#26354B" Foreground="#CBD5E1" ToolTip="取消所有勾选并停止采集；历史记录保留"/>
+    <Button Content="修改任务" Command="{Binding EditCommand}" IsEnabled="{Binding HasSelectedMonitor}" Padding="14,9" Margin="0,0,8,6" Background="#26354B" Foreground="#CBD5E1"/>
+    <Button Content="删除任务" Command="{Binding DeleteCommand}" IsEnabled="{Binding HasSelectedMonitor}" Padding="14,9" Margin="0,0,0,6" Background="#3C2837" Foreground="#FFB4BB"/>
+   </WrapPanel>
+   <TextBlock Text="勾选后点击开始 · 取消勾选立即停止该任务 · 右键任务可修改、删除或单独启停" Foreground="#8FA5BF" TextWrapping="Wrap" FontSize="12"/>
+  </StackPanel>
+  <Border Grid.Row="1" Background="#141E30" CornerRadius="12" Padding="10">
+   <Grid><Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <DataGrid x:Name="TasksGrid" ItemsSource="{Binding TaskPages.Rows}" SelectedItem="{Binding SelectedMonitor}" SelectionMode="Single" SelectionUnit="FullRow" CanUserReorderColumns="False" IsEnabled="{Binding TaskControlsEnabled}">
+     <DataGrid.RowStyle><Style TargetType="DataGridRow">
+      <Setter Property="Tag" Value="{Binding DataContext,RelativeSource={RelativeSource AncestorType=DataGrid}}"/>
+      <EventSetter Event="PreviewMouseRightButtonDown" Handler="TaskRow_RightClick"/>
+      <Setter Property="ContextMenu"><Setter.Value>
+       <ContextMenu Style="{StaticResource TaskMenu}" DataContext="{Binding PlacementTarget.Tag,RelativeSource={RelativeSource Self}}" IsEnabled="{Binding TaskControlsEnabled}">
+        <MenuItem Header="修改任务" Command="{Binding EditCommand}" CommandParameter="{Binding PlacementTarget.DataContext,RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+        <MenuItem Header="删除任务…" Command="{Binding DeleteCommand}" CommandParameter="{Binding PlacementTarget.DataContext,RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+        <Separator/>
+        <MenuItem Header="开始此任务" Command="{Binding StartTaskCommand}" CommandParameter="{Binding PlacementTarget.DataContext,RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+        <MenuItem Header="暂停此任务" Command="{Binding PauseTaskCommand}" CommandParameter="{Binding PlacementTarget.DataContext,RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+        <MenuItem Header="只勾选此任务" Command="{Binding OnlyCheckTaskCommand}" CommandParameter="{Binding PlacementTarget.DataContext,RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+        <Separator/>
+        <MenuItem Header="查看该任务交易" Command="{Binding ViewTaskTransactionsCommand}" CommandParameter="{Binding PlacementTarget.DataContext,RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+        <MenuItem Header="复制完整钱包地址" Command="{Binding CopyTaskAddressCommand}" CommandParameter="{Binding PlacementTarget.DataContext,RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+       </ContextMenu>
+      </Setter.Value></Setter>
+     </Style></DataGrid.RowStyle>
+     <DataGrid.Columns>
+      <DataGridTemplateColumn Width="54" MinWidth="44" CanUserReorder="False">
+       <DataGridTemplateColumn.HeaderTemplate><DataTemplate>
+        <CheckBox Style="{StaticResource TaskCheck}" IsThreeState="True" IsChecked="{Binding DataContext.AllChecked,RelativeSource={RelativeSource AncestorType=DataGrid},Mode=OneWay}"
+         Command="{Binding DataContext.ToggleAllChecksCommand,RelativeSource={RelativeSource AncestorType=DataGrid}}" ToolTip="全选 / 清空勾选" AutomationProperties.Name="全选或清空任务勾选"/>
+       </DataTemplate></DataGridTemplateColumn.HeaderTemplate>
+       <DataGridTemplateColumn.CellTemplate><DataTemplate>
+        <CheckBox Style="{StaticResource TaskCheck}" IsChecked="{Binding IsChecked,Mode=OneWay}" Command="{Binding DataContext.ToggleTaskCheckCommand,RelativeSource={RelativeSource AncestorType=DataGrid}}" CommandParameter="{Binding}" ToolTip="选择参与监控；点击开始才启动，取消勾选则停止" AutomationProperties.Name="{Binding Label,StringFormat=勾选任务：{0}}"/>
+       </DataTemplate></DataGridTemplateColumn.CellTemplate>
+      </DataGridTemplateColumn>
+      <DataGridTextColumn Header="观察任务" Binding="{Binding Label}" Width="130"/>
+      <DataGridTextColumn Header="钱包地址" Binding="{Binding Address}" Width="220"/>
+      <DataGridTextColumn Header="网络" Binding="{Binding Network}" Width="70"/>
+      <DataGridTextColumn Header="当前状态" Binding="{Binding State}" Width="130"/>
+      <DataGridTextColumn Header="近期查询状态" Binding="{Binding RecentCoverage}" Width="190">
+       <DataGridTextColumn.HeaderStyle><Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource {x:Type DataGridColumnHeader}}">
+        <Setter Property="ToolTip" Value="独立通道优先核验近期交易。首屏有结果不代表历史已补齐；区间未完整时不能据此判定没有转出。"/>
+       </Style></DataGridTextColumn.HeaderStyle>
+      </DataGridTextColumn>
+      <DataGridTextColumn Header="历史完整覆盖至" Binding="{Binding Coverage}" Width="140">
+       <DataGridTextColumn.HeaderStyle><Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource {x:Type DataGridColumnHeader}}">
+        <Setter Property="ToolTip" Value="从任务起点连续完成分页和核验的历史覆盖时间；近期发现新交易不会跨过历史缺口推进此时间。"/>
+       </Style></DataGridTextColumn.HeaderStyle>
+      </DataGridTextColumn>
+      <DataGridTextColumn Header="静默观察" Binding="{Binding Silence}" Width="196"/>
+     </DataGrid.Columns>
+    </DataGrid>
+    <TextBlock Text="尚未配置任务。点击右上角「添加监控地址」，然后勾选并开始。" Foreground="#8FA5BF" TextWrapping="Wrap" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"><TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding MonitorCount}" Value="0"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style></TextBlock>
+    <local:PageButtons Grid.Row="1" DataContext="{Binding TaskPages}"/>
+    <TextBlock Grid.Row="2" Text="{Binding MonitorDetails}" TextWrapping="Wrap" Foreground="#A9B7CB" Margin="2,10,0,2"/>
+   </Grid>
+  </Border>
+ </Grid>
+</UserControl>

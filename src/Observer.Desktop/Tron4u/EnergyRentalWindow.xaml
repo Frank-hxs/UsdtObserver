@@ -1,0 +1,51 @@
+<Window x:Class="Observer.Desktop.EnergyRentalWindow" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="TRON4U 能量租赁" Width="550" MinWidth="470" SizeToContent="Height" MaxHeight="740"
+        WindowStartupLocation="CenterOwner" Background="#0C1220" Foreground="#E6EFF9" FontFamily="Microsoft YaHei UI" FontSize="14"
+        Loaded="OnLoaded" Closing="OnClosing" Closed="OnClosed">
+    <Window.Resources><ResourceDictionary><ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="../Theme.xaml"/>
+    </ResourceDictionary.MergedDictionaries></ResourceDictionary></Window.Resources>
+    <DockPanel Margin="20,16">
+        <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+            <TextBlock x:Name="Notice" Foreground="#F2CC86" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+            <WrapPanel HorizontalAlignment="Right" Margin="0,8,0,0">
+                <Button x:Name="Back" Content="返回转账" Click="BackClick" Background="#26354B" Foreground="#DFE7F0" Margin="0,0,8,0"/>
+                <Button x:Name="Purchase" Content="确认租赁" Click="BuyClick" IsEnabled="False"/>
+            </WrapPanel>
+        </StackPanel>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel>
+                <TextBlock x:Name="RentalHeading" Text="为付款主钱包租能量" FontSize="22" FontWeight="SemiBold"/>
+                <TextBlock Text="能量接收地址" Foreground="#8DDDCB" Margin="0,12,0,2"/>
+                <TextBox x:Name="Payer" IsReadOnly="True" FontFamily="Consolas" AutomationProperties.Name="能量接收地址"/>
+                <DockPanel x:Name="QuoteHeading" Margin="0,14,0,4"><Button x:Name="GetQuote" DockPanel.Dock="Right" Click="QuoteClick" Content="获取报价"/>
+                    <TextBlock Text="本笔转账的能量" VerticalAlignment="Center" FontWeight="SemiBold"/></DockPanel>
+                <Border x:Name="QuoteDetails" Background="#192D3A" BorderBrush="#355663" BorderThickness="1" CornerRadius="5" Padding="12,9">
+                    <StackPanel>
+                        <TextBlock x:Name="Usage" TextWrapping="Wrap" Foreground="#CDDFE6"/>
+                        <TextBlock x:Name="Cost" Margin="0,6,0,0" Foreground="#8AE6CD" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                        <TextBlock x:Name="Bandwidth" FontSize="12" Foreground="#BDCCDD" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                    </StackPanel>
+                </Border>
+                <Expander x:Name="KeySection" Margin="0,13,0,0" Foreground="#D8E4EF">
+                    <StackPanel Margin="0,7,0,0"><TextBlock Text="TRON4U API Key" Foreground="#BACBDB"/>
+                        <DockPanel Margin="0,3,0,0"><Button DockPanel.Dock="Right" x:Name="SaveKey" Content="保存密钥" Click="SaveClick" Margin="8,0,0,0"/>
+                            <PasswordBox x:Name="Secret" MaxLength="4096" AutomationProperties.Name="TRON4U API Key" VerticalContentAlignment="Center"
+                                Background="#172538" Foreground="#F2F5FA" Padding="6" BorderBrush="#456078"/></DockPanel>
+                        <TextBlock Text="密钥加密保存在程序目录的 config 文件夹，供当前 Windows 用户使用。" Foreground="#BDCCDD" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    </StackPanel>
+                </Expander>
+                <DockPanel Margin="0,14,0,4"><Button x:Name="Check" DockPanel.Dock="Right" Content="核对订单" Click="CheckClick"/>
+                    <TextBlock Text="最近一次租赁" FontWeight="SemiBold" VerticalAlignment="Center"/></DockPanel>
+                <TextBox x:Name="Order" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0" Padding="4" AutomationProperties.Name="租赁订单状态"/>
+                <StackPanel x:Name="Recovery" Visibility="Collapsed" Margin="0,5,0,0">
+                    <TextBlock x:Name="Candidates" TextWrapping="Wrap" Foreground="#BACBDB"/>
+                    <DockPanel Margin="0,4,0,0"><Button x:Name="LinkOrder" DockPanel.Dock="Right" Content="核对订单号" Click="LinkClick" Margin="6,0,0,0"/>
+                        <TextBox x:Name="OrderInput" FontFamily="Consolas" MaxLength="128" AutomationProperties.Name="平台订单号"/></DockPanel>
+                    <Button x:Name="Release" HorizontalAlignment="Left" Margin="0,5,0,0" Content="已核对未下单" Click="ReleaseClick" Visibility="Collapsed"/>
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

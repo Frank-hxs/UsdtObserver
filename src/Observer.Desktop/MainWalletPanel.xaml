@@ -1,0 +1,72 @@
+<UserControl x:Class="Observer.Desktop.MainWalletPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:local="clr-namespace:Observer.Desktop" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Border Background="#141E30" CornerRadius="12" Padding="24" Margin="0,16,0,0">
+        <StackPanel>
+            <TextBlock Text="主钱包" FontSize="26" FontWeight="SemiBold" Foreground="#67E8C3"/>
+            <Border Background="#192E3B" BorderBrush="#345763" BorderThickness="1" CornerRadius="8" Margin="0,12,0,12" Padding="14,10">
+                <StackPanel>
+                    <TextBlock Text="默认转出主钱包" Foreground="#8DDDCB" FontWeight="SemiBold"/>
+                    <TextBlock Text="{Binding OutgoingTitle}" Foreground="#EAF4FA" FontSize="17" FontWeight="SemiBold" Margin="0,3"/>
+                    <TextBox Text="{Binding OutgoingAddress,Mode=OneWay}" IsReadOnly="True" BorderThickness="0" Background="Transparent"
+                             Padding="0" Foreground="#EDF4FC" FontFamily="Consolas" FontSize="14" AutomationProperties.Name="默认转出完整地址"/>
+                    <TextBlock Text="{Binding OutgoingNote}" Foreground="#A9B7CB" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+            </Border>
+            <Button Content="普通转账" HorizontalAlignment="Left" Margin="0,0,0,8"
+                    Command="{Binding DataContext.WalletTransfers.OpenPaymentCommand,RelativeSource={RelativeSource AncestorType=Window}}"
+                    IsEnabled="{Binding DataContext.WalletTransfers.CanOpenPayment,RelativeSource={RelativeSource AncestorType=Window},FallbackValue=False}"/>
+            <TextBlock Text="普通转账从默认主钱包直接付给你填写的收款地址。右上角每 5 分钟更新余额，你也可以单独查询选中行。"
+                       Foreground="#A9B7CB" TextWrapping="Wrap" Margin="0,0,0,8"/>
+            <TextBlock Text="{Binding Summary}" FontSize="20" Foreground="#67E8C3" Margin="0,0,0,6"/>
+            <TextBlock Text="{Binding Status}" Foreground="#F4C77B" TextWrapping="Wrap" Margin="0,0,0,12"/>
+            <TextBox Text="{Binding DatabaseLocation,Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap"
+                     AutomationProperties.Name="主钱包数据库" Background="#0C1220" Foreground="#CBD5E1"/>
+            <StackPanel Visibility="{Binding HasImportedAddress,Converter={StaticResource BoolVisibility}}" Margin="0,12,0,0">
+                <TextBlock Text="最近导入的主钱包公开地址" Foreground="#8FA5BF" Margin="0,0,0,4"/>
+                <TextBox Text="{Binding LastImportedAddress,Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap"
+                         AutomationProperties.Name="最近导入的主钱包公开地址" Background="#0C1220" Foreground="#CBD5E1"/>
+            </StackPanel>
+            <DataGrid x:Name="MainWalletList" ItemsSource="{Binding Rows}" SelectedItem="{Binding Selected}" AutoGenerateColumns="False"
+                      IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False" SelectionMode="Single"
+                      MinHeight="90" MaxHeight="280" Margin="0,12,0,0" AutomationProperties.Name="主钱包列表">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="用途" Binding="{Binding OutgoingRole}" Width="92">
+                        <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock">
+                            <Style.Triggers><DataTrigger Binding="{Binding IsDefaultOutgoing}" Value="True">
+                                <Setter Property="Foreground" Value="#81E9CC"/><Setter Property="FontWeight" Value="SemiBold"/>
+                            </DataTrigger></Style.Triggers>
+                        </Style></DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
+                    <DataGridTextColumn Header="备注" Binding="{Binding Label}" Width="140"/>
+                    <DataGridTextColumn Header="TRON 公开地址" Binding="{Binding Address}" Width="330"/>
+                    <DataGridTextColumn Header="USDT 余额" Binding="{Binding UsdtBalance}" Width="110"/>
+                    <DataGridTextColumn Header="TRX 余额" Binding="{Binding TrxBalance}" Width="110"/>
+                    <DataGridTextColumn Header="上次两项均核实" Binding="{Binding BalanceTime}" Width="182"/>
+                    <DataGridTextColumn Header="余额查询状态" Binding="{Binding BalanceStatus}" Width="204"/>
+                    <DataGridTextColumn Header="保存状态" Binding="{Binding KeyStatus}" Width="100"/>
+                    <DataGridTextColumn Header="导入时间" Binding="{Binding ImportedTime}" Width="182"/>
+                </DataGrid.Columns>
+            </DataGrid>
+            <TextBlock Text="{Binding Selected.BalanceDetail}" TextWrapping="Wrap" Margin="0,7,0,0" Foreground="#CCD8E6"
+                       AutomationProperties.Name="选中钱包的余额核实详情"/>
+            <WrapPanel Margin="0,14,0,0">
+                <Button Content="设为默认转出" Command="{Binding SetOutgoingCommand}" IsEnabled="{Binding CanSetOutgoing}" Margin="0,0,8,8"
+                        ToolTip="{Binding Selected.Address}" AutomationProperties.Name="将选中的钱包设为默认转出"/>
+                <Button x:Name="ImportMainWalletButton" Content="导入主钱包" Command="{Binding ImportCommand}" IsEnabled="{Binding CanImport}" Background="#26354B" Foreground="#CBD5E1" Margin="0,0,8,8"/>
+                <Button x:Name="DeleteMainWalletButton" Content="删除选中钱包" Command="{Binding DeleteCommand}" IsEnabled="{Binding CanDelete}"
+                        Background="#493039" Foreground="#FFDBDA" Margin="0,0,8,8"/>
+                <Button Content="刷新主钱包" Command="{Binding RefreshCommand}" IsEnabled="{Binding CanRefresh}" Background="#26354B" Foreground="#CBD5E1" Margin="0,0,8,8"/>
+                <Button Content="核实选中钱包" Command="{Binding VerifySelectedCommand}" IsEnabled="{Binding CanVerifySelected}" Background="#26354B" Foreground="#CBD5E1" Margin="0,0,8,8"/>
+                <Button Content="查询本页余额" Command="{Binding QueryBalanceCommand}" IsEnabled="{Binding CanQueryBalance}" Background="#26354B" Foreground="#CBD5E1" Margin="0,0,8,8" AutomationProperties.Name="查询主钱包余额"/>
+                <local:PageButtons/>
+                <Button Content="复制选中地址" Command="{Binding CopyAddressCommand}" IsEnabled="{Binding CanCopy}" Background="#26354B" Foreground="#CBD5E1" Margin="0,0,8,8"/>
+                <Button Content="备份主钱包" Command="{Binding BackupCommand}" IsEnabled="{Binding CanBackup}" Background="#26354B" Foreground="#CBD5E1" Margin="0,0,8,8"/>
+            </WrapPanel>
+            <ProgressBar IsIndeterminate="True" Height="4" Margin="0,4,0,4" Visibility="{Binding IsBusy,Converter={StaticResource BoolVisibility}}"/>
+            <ProgressBar IsIndeterminate="True" Height="4" Margin="0,0,0,8" Visibility="{Binding IsBalanceBusy,Converter={StaticResource BoolVisibility}}"/>
+            <TextBlock Text="导入支持手动输入私钥或识别二维码私钥图片（截图、剪贴板均可）。余额查询使用配置的 TRON 节点，只读链上数据。私钥按当前选择明文保存在 MySQL。主钱包备份单独导出，包含私钥；现有监控备份和生成钱包备份不包含主钱包。"
+                       Foreground="#8FA5BF" TextWrapping="Wrap"/>
+        </StackPanel>
+    </Border>
+</UserControl>

@@ -1,0 +1,22 @@
+<Project>
+  <PropertyGroup>
+    <WalletWorkerSourceDir>$(MSBuildThisFileDirectory)..\src\Observer.WalletWorker\bin\$(Configuration)\net9.0-windows\</WalletWorkerSourceDir>
+  </PropertyGroup>
+  <Target Name="CopyWalletWorkerToOutput" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Error Condition="!Exists('$(WalletWorkerSourceDir)Observer.WalletWorker.dll')" Text="钱包后台组件尚未构建，请先构建 Observer.WalletWorker。" />
+    <ItemGroup>
+      <WalletWorkerOutputFiles Include="$(WalletWorkerSourceDir)**\*" Exclude="$(WalletWorkerSourceDir)**\*.pdb" />
+    </ItemGroup>
+    <Copy SourceFiles="@(WalletWorkerOutputFiles)"
+          DestinationFiles="@(WalletWorkerOutputFiles->'$(TargetDir)wallet-worker\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="CopyWalletWorkerToPublish" AfterTargets="Publish">
+    <ItemGroup>
+      <WalletWorkerPublishFiles Include="$(WalletWorkerSourceDir)**\*" Exclude="$(WalletWorkerSourceDir)**\*.pdb" />
+    </ItemGroup>
+    <Copy SourceFiles="@(WalletWorkerPublishFiles)"
+          DestinationFiles="@(WalletWorkerPublishFiles->'$(PublishDir)wallet-worker\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+  </Target>
+</Project>

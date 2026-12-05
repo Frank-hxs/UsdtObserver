@@ -1,0 +1,72 @@
+<UserControl x:Class="Observer.Desktop.PriorityObservationView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:Observer.Desktop" Foreground="#E8EDF5">
+    <UserControl.Resources>
+        <local:ObservationLocalTimeConverter x:Key="LocalTime"/>
+        <local:ObservationAddressConverter x:Key="ShortAddress"/>
+    </UserControl.Resources>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel>
+            <TextBlock Text="重点观察" FontWeight="SemiBold" FontSize="27"/>
+            <TextBlock Text="仅显示已核验的结果：从 B→C 收款起，B 和 C 在整个窗口内均无后续正额 USDT 转出。B 再转给同一个 C 也计入转出。"
+                       Foreground="#A9B7CB" Margin="0,6,0,16" TextWrapping="Wrap"/>
+            <WrapPanel>
+                <StackPanel Margin="0,0,12,8">
+                    <TextBlock Text="父任务" Foreground="#A9B7CB" FontSize="12" Margin="0,0,0,4"/>
+                    <ComboBox ItemsSource="{Binding Tasks}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                              SelectedValue="{Binding Watch,Mode=TwoWay}" Width="190" AutomationProperties.Name="重点观察父任务"/>
+                </StackPanel>
+                <StackPanel Margin="0,0,12,8">
+                    <TextBlock Text="实际观察时长" Foreground="#A9B7CB" FontSize="12" Margin="0,0,0,4"/>
+                    <ComboBox ItemsSource="{Binding WindowChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                              SelectedValue="{Binding WindowFilter,Mode=TwoWay}" Width="120" AutomationProperties.Name="实际观察时长"/>
+                </StackPanel>
+                <Button Content="刷新结果" Command="{Binding RefreshCommand}" VerticalAlignment="Bottom" Padding="14,7" Margin="0,0,14,8"/>
+                <TextBlock Text="{Binding Status}" VerticalAlignment="Bottom" Foreground="#A9B7CB" Margin="0,0,12,16"/>
+                <TextBlock Text="正在读取…" VerticalAlignment="Bottom" Foreground="#67E8C3" Margin="0,0,0,16"
+                           Visibility="{Binding IsLoading,Converter={StaticResource BoolVisibility}}"/>
+            </WrapPanel>
+        </StackPanel>
+        <Grid Grid.Row="1">
+            <DataGrid ItemsSource="{Binding Rows}" SelectedItem="{Binding Selected,Mode=TwoWay}" SelectionMode="Single"
+                      AutomationProperties.Name="B和C均未再转出的观察结果">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="窗口截止" Binding="{Binding DeadlineUtc,Converter={StaticResource LocalTime}}" Width="126"/>
+                    <DataGridTextColumn Header="B→C 收款时间" Binding="{Binding StartedUtc,Converter={StaticResource LocalTime}}" Width="126"/>
+                    <DataGridTextColumn Header="时长" Binding="{Binding WindowMinutes,StringFormat={}{0} 分钟}" Width="74"/>
+                    <DataGridTextColumn Header="接收地址 C" Binding="{Binding C,Converter={StaticResource ShortAddress}}" Width="156">
+                        <DataGridTextColumn.CellStyle><Style TargetType="DataGridCell" BasedOn="{StaticResource {x:Type DataGridCell}}"><Setter Property="ToolTip" Value="{Binding C}"/></Style></DataGridTextColumn.CellStyle>
+                    </DataGridTextColumn>
+                    <DataGridTextColumn Header="转出地址 B" Binding="{Binding B,Converter={StaticResource ShortAddress}}" Width="156">
+                        <DataGridTextColumn.CellStyle><Style TargetType="DataGridCell" BasedOn="{StaticResource {x:Type DataGridCell}}"><Setter Property="ToolTip" Value="{Binding B}"/></Style></DataGridTextColumn.CellStyle>
+                    </DataGridTextColumn>
+                    <DataGridTextColumn Header="金额 · USDT" Binding="{Binding Amount}" Width="118"/>
+                    <DataGridTextColumn Header="父任务" Binding="{Binding Label}" Width="138"/>
+                </DataGrid.Columns>
+            </DataGrid>
+            <TextBlock Text="当前页没有符合条件的结果。已到期但仍在补查的观察，完成核验后才会列入。"
+                       Foreground="#A9B7CB" VerticalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="28"
+                       Visibility="{Binding Empty,Converter={StaticResource BoolVisibility}}" IsHitTestVisible="False"/>
+        </Grid>
+        <StackPanel Grid.Row="2" Margin="0,8,0,0">
+            <DockPanel Margin="0,0,0,8" LastChildFill="True">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Content="回到最新" Command="{Binding LatestCommand}" IsEnabled="{Binding HasNewer}" Padding="10,5" Background="#26354B" Foreground="#CBD5E1" Margin="0,0,6,0"/>
+                    <Button Content="上一页" Command="{Binding PreviousCommand}" IsEnabled="{Binding HasNewer}" Padding="10,5" Background="#26354B" Foreground="#CBD5E1" Margin="0,0,6,0"/>
+                    <Button Content="下一页" Command="{Binding NextCommand}" IsEnabled="{Binding HasOlder}" Padding="10,5" Background="#26354B" Foreground="#CBD5E1"/>
+                </StackPanel>
+                <TextBlock Text="{Binding PageSummary}" Foreground="#A9B7CB" VerticalAlignment="Center"/>
+            </DockPanel>
+            <TextBox Text="{Binding Details,Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap"
+                     VerticalScrollBarVisibility="Auto" MaxHeight="136" Background="#141E30" BorderThickness="0" FontSize="13"/>
+            <Button Content="查看这条两层路径" HorizontalAlignment="Left" Padding="12,7" Margin="0,8,0,0"
+                    Command="{Binding ShowPathCommand}" IsEnabled="{Binding HasSelection}"/>
+        </StackPanel>
+    </Grid>
+</UserControl>
