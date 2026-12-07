@@ -42,16 +42,19 @@ internal static class Program
         try
         {
             WalletGenerationConfiguration configuration;
+            MySqlStorageOptions storageOptions;
             using (var bootstrap = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
             {
                 configuration = await WalletGenerationProtocol.ReadPublicAsync<WalletGenerationConfiguration>(pipe, bootstrap.Token).ConfigureAwait(false);
                 ValidateLocalPath(configuration.VaultPath); ValidateLocalPath(configuration.CatalogPath); ValidateLocalPath(configuration.MonitoringDatabasePath);
-                if (configuration.MySqlConfigurationPath != null)
-                {
-                    ValidateLocalPath(configuration.MySqlConfigurationPath);
-                    MySqlStorageConfiguration.Load(configuration.MySqlConfigurationPath, configuration.MonitoringDatabasePath, configuration.CatalogPath, configuration.VaultPath);
-                }
                 password = await WalletGenerationProtocol.ReadPasswordAsync(pipe, bootstrap.Token).ConfigureAwait(false);
+                failure = "MySqlConfigurationUnavailable";
+                var profile = configuration.MySqlConfigurationPath;
+                if (string.IsNullOrWhiteSpace(profile))
+                    throw new InvalidDataException("The wallet worker requires a MySQL storage profile.");
+                ValidateLocalPath(profile);
+                storageOptions = MySqlStorageConfiguration.Load(profile, configuration.MonitoringDatabasePath,
+                    configuration.CatalogPath, configuration.VaultPath);
             }
             controls = ReadControlsAsync(pipe, stop);
             parentWatch = WatchParentAsync(parent, stop);
@@ -61,7 +64,7 @@ internal static class Program
             lease = new FileStream(Path.Combine(leaseDirectory, "wallet-generation.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             failure = "VaultUnavailable";
             EnsureDiskReserve(configuration);
-            if (StorageRegistry.TryGet(configuration.VaultPath, out var target) && target.Role == RelationalStoreRole.PlainVault)
+            if (storageOptions.WalletPrivateKeysPlaintext)
             {
                 CryptographicOperations.ZeroMemory(password); password = null;
                 plain = new(configuration.VaultPath);

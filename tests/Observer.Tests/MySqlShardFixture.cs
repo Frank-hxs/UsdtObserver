@@ -27,7 +27,8 @@ public sealed class MySqlShardFixture : IAsyncDisposable
     {
         _connectionString = connectionString;
         var prefix = "obs_shard_" + _identity[..12];
-        Options = new("127.0.0.1", 3306, "root", prefix + "_monitor", prefix + "_catalog", prefix + "_wallet",
+        var port = new MySqlConnectionStringBuilder(connectionString).Port;
+        Options = new("127.0.0.1", port, "root", prefix + "_monitor", prefix + "_catalog", prefix + "_wallet",
             WalletPrivateKeysPlaintext: true, WalletShardCount: shardCount, WalletGenerationBatchSize: 32,
             WalletWriteConcurrency: 2, WalletBatchDelayMilliseconds: 500);
         Root = Path.Combine(Path.GetTempPath(), "ObserverMySqlShardFixtures", _identity);
@@ -38,13 +39,16 @@ public sealed class MySqlShardFixture : IAsyncDisposable
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("The local fixture uses Windows protected credentials.");
         var credential = Environment.GetEnvironmentVariable("USDTOBSERVER_MYSQL_ADMIN_FILE")
             ?? throw new InvalidOperationException("Protected test credential is required.");
+        var requestedPort = Environment.GetEnvironmentVariable("USDTOBSERVER_MYSQL_SHARD_TEST_PORT");
+        var port = requestedPort == null ? 3306U : uint.Parse(requestedPort, System.Globalization.CultureInfo.InvariantCulture);
+        if (port is 0 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
         var password = ProtectedData.Unprotect(await File.ReadAllBytesAsync(credential), null, DataProtectionScope.CurrentUser);
         MySqlShardFixture? fixture = null;
         try
         {
             var connection = new MySqlConnectionStringBuilder
             {
-                Server = "127.0.0.1", Port = 3306, UserID = "root", Password = new UTF8Encoding(false, true).GetString(password),
+                Server = "127.0.0.1", Port = port, UserID = "root", Password = new UTF8Encoding(false, true).GetString(password),
                 SslMode = MySqlSslMode.Required, Pooling = false, AllowUserVariables = true, UseAffectedRows = true,
                 ConnectionTimeout = 5, DefaultCommandTimeout = 30, CancellationTimeout = 2
             };

@@ -1,6 +1,3 @@
-using System.IO;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using MySqlConnector;
 using Observer.Core;
@@ -11,72 +8,19 @@ namespace Observer.Desktop;
 internal enum RentalStatus { Sending, Unknown, Pending, Delegated, Completed, Failed, Released }
 
 internal sealed record RentalAttempt(Guid AttemptId, Guid PaymentId, string Owner, long Energy, decimal Price,
-    DateTimeOffset Started, RentalStatus Status, string OrderId = "", string TxId = "", DateTimeOffset? Expires = null,
-    string Account = "")
+    DateTimeOffset Started, RentalStatus Status, string OrderId = "",
+    string Account = "", long? ChargedSun = null)
 {
     internal bool Unresolved => Status is RentalStatus.Sending or RentalStatus.Unknown or RentalStatus.Pending;
-    internal string OrderDescription => OrderId.Length > 0 ? $"订单号 {OrderId}。" : "平台订单号待核对。";
-    internal string StatusText => Status switch
-    {
-        RentalStatus.Sending or RentalStatus.Unknown => "提交结果待核对",
-        RentalStatus.Pending => "平台已接单，等待委托",
-        RentalStatus.Delegated => "平台已委托",
-        RentalStatus.Completed => "平台订单已结束",
-        RentalStatus.Failed => "订单失败",
-        _ => "已人工核对无订单"
-    };
 }
 
 internal sealed class RentalIssue(string message) : Exception(message);
-internal sealed class RentalRejected(string message) : Exception(message);
 
-internal sealed class Tron4uCredential(string directory)
-{
-    private string KeyFile => Path.Combine(directory, "tron4u-key.dpapi");
-    internal bool Saved => File.Exists(KeyFile);
-
-    internal static string Validate(string value)
-    {
-        value = value.Trim();
-        if (value.Length is 0 or > 4096 || value.Any(c => c is < '!' or > '~'))
-            throw new RentalIssue("请填写 TRON4U 账户中的 API Key。");
-        return value;
-    }
-
-    internal void Save(string value)
-    {
-        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        var bytes = Encoding.UTF8.GetBytes(Validate(value));
-        Directory.CreateDirectory(directory);
-        var temporary = KeyFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            var protectedKey = ProtectedData.Protect(bytes, null, DataProtectionScope.CurrentUser);
-            using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
-            { file.Write(protectedKey); file.Flush(true); }
-            File.Move(temporary, KeyFile, true);
-        }
-        finally { CryptographicOperations.ZeroMemory(bytes); File.Delete(temporary); }
-    }
-
-    internal string Read()
-    {
-        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        if (!Saved) throw new RentalIssue("请先在本窗口保存 TRON4U API Key。");
-        byte[] bytes;
-        try { bytes = ProtectedData.Unprotect(File.ReadAllBytes(KeyFile), null, DataProtectionScope.CurrentUser); }
-        catch (CryptographicException) { throw new RentalIssue("当前 Windows 用户无法读取已保存的 API Key，请重新填写。"); }
-        try { return Validate(Encoding.UTF8.GetString(bytes)); }
-        finally { CryptographicOperations.ZeroMemory(bytes); }
-    }
-}
-
-// One outstanding paid request per imported payer across installations. Preserve the pre-POST intent even if
-// the process exits. The API does not document an idempotency key, so an uncertain POST is reconciled by reading.
-internal sealed class RentalJournal(string monitorPath, string owner)
+// Persist the order intent across clients before purchasing and retain it if the response is lost.
+internal sealed class RentalJournal(string monitorPath, string owner, string keyPrefix)
 {
     internal sealed record Snapshot(string Raw, RentalAttempt? Attempt);
-    private string Key => "Tron4u.ManualRental." + owner;
+    private string Key => keyPrefix + "." + owner;
 
     private async Task<MySqlConnection> OpenAsync(CancellationToken ct)
     {
@@ -126,7 +70,7 @@ internal sealed class RentalJournal(string monitorPath, string owner)
             using var archive = db.CreateCommand();
             archive.Transaction = transaction;
             archive.CommandText = "INSERT INTO Settings (`Key`,`Value`) VALUES (@key,@value)";
-            archive.Parameters.AddWithValue("@key", "Tron4u.ManualRentalArchive." + previous.AttemptId.ToString("N"));
+            archive.Parameters.AddWithValue("@key", keyPrefix + "Archive." + previous.AttemptId.ToString("N"));
             archive.Parameters.AddWithValue("@value", before.Raw);
             await archive.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }

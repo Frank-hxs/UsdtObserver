@@ -16,6 +16,26 @@
                 <Button DockPanel.Dock="Right" Content="刷新" Command="{Binding RefreshCommand}" AutomationProperties.Name="刷新代付记录"/>
                 <StackPanel VerticalAlignment="Center">
                   <TextBlock Text="按最近更新时间从新到旧排列" Foreground="#A9B7CB"/>
+                  <ListBox ItemsSource="{Binding FilterChoices}" SelectedItem="{Binding Filter,Mode=TwoWay}"
+                           AutomationProperties.Name="代付记录状态筛选" SelectionMode="Single" Background="#141E30"
+                           BorderThickness="0" Padding="0" Margin="0,6,0,0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ListBox.ItemsPanel>
+                    <ListBox.ItemContainerStyle>
+                      <Style TargetType="ListBoxItem">
+                        <Setter Property="Foreground" Value="#B8C9DA"/>
+                        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+                          <Border x:Name="Chip" CornerRadius="5" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" Padding="12,5">
+                            <ContentPresenter/>
+                          </Border>
+                          <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chip" Property="Background" Value="#26374B"/></Trigger>
+                            <Trigger Property="IsSelected" Value="True"><Setter TargetName="Chip" Property="Background" Value="#20443F"/><Setter Property="Foreground" Value="#85E7D1"/></Trigger>
+                          </ControlTemplate.Triggers>
+                        </ControlTemplate></Setter.Value></Setter>
+                      </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Label}"/></DataTemplate></ListBox.ItemTemplate>
+                  </ListBox>
                   <TextBlock Text="{Binding Error}" Foreground="#F4C77B" TextWrapping="Wrap">
                     <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers>
                       <DataTrigger Binding="{Binding Error}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
@@ -41,6 +61,7 @@
                     </DataGridTextColumn>
                     <DataGridTextColumn Header="更新时间" Binding="{Binding UpdatedTime}" Width="180"/>
                     <DataGridTextColumn Header="任务金额（USDT）" Binding="{Binding AmountText}" Width="148"/>
+                    <DataGridTextColumn Header="路径（主钱包 → 匹配 → C）" Binding="{Binding PathSummary}" Width="330"/>
                     <DataGridTextColumn Header="收款地址" Binding="{Binding Recipient}" Width="315"/>
                     <DataGridTextColumn Header="说明" Binding="{Binding Note}" Width="265"/>
                   </DataGrid.Columns>

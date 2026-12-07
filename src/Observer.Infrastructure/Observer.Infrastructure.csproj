@@ -20,7 +20,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup Condition="'$(Configuration)' == 'Monitoring'">
-    <Compile Remove="DisbursementEngine.cs;DisbursementStore.cs;DisbursementPaymentService.cs;TronTransactionSigner.cs;TronTransferClient.cs" />
+    <Compile Remove="DisbursementEngine.cs;DisbursementPaymentService.cs;TronTransactionSigner.cs;TronTransferClient.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(Configuration)' == 'DirectDesktop'">
     <Compile Remove="DisbursementEngine.cs" />

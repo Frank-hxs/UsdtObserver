@@ -51,32 +51,69 @@ public sealed partial class DirectPaymentService : IDisposable
         catch (ArgumentException) { throw new MainWalletException("InvalidPrivateKey"); }
     }
 
-    /// <summary>广播一笔已签名交易（单次，绝不重试），并解释节点答复。</summary>
+    /// <summary>CatFee 无感能量节点：只替换广播域名，免费带宽不足时由平台自动准备带宽/能量。
+    /// 未配置时保持原节点行为；免费带宽读取失败一律回落到原节点（保守）。</summary>
+    private static readonly object SeamlessSync = new();
+    private static (string? Endpoint, string? Key) _seamlessNode;
+    public static string? SeamlessEndpoint
+    {
+        get { lock (SeamlessSync) return _seamlessNode.Endpoint; }
+        set { lock (SeamlessSync) _seamlessNode.Endpoint = value; }
+    }
+    public static string? SeamlessKey
+    {
+        get { lock (SeamlessSync) return _seamlessNode.Key; }
+        set { lock (SeamlessSync) _seamlessNode.Key = value; }
+    }
+    public static void ConfigureSeamlessNode(string? endpoint, string? key)
+    {
+        lock (SeamlessSync) _seamlessNode = (endpoint, endpoint == null ? null : key);
+    }
+
+    /// <summary>广播一笔已签名交易（单次，绝不重试），并解释节点答复。
+    /// 先用主钱包每日免费带宽；读到免费带宽不足 400 字节且配置了无感节点时改走无感节点。</summary>
     internal async Task<(DirectPaymentState State, string Detail)> BroadcastAsync(NodeConnection node, SignedDirectPayment signed, CancellationToken token,
-        string stage = "交易广播")
+        string stage = "交易广播", string owner = "", long bandwidthBytes = 345)
     {
         DirectPaymentState state;
         string detail;
+        var seamless = false;
+        var routeReason = "";
         try
         {
-            using var request = Request(node, "wallet/broadcasthex", new { transaction = signed.TransactionHex });
+            (string? Endpoint, string? Key) settings;
+            lock (SeamlessSync) settings = _seamlessNode;
+            (seamless, routeReason) = string.IsNullOrEmpty(settings.Endpoint) ? (false, "未配置无感节点")
+                : await ChooseBroadcastAsync(node, owner, token, bandwidthBytes).ConfigureAwait(false);
+            using var request = seamless
+                ? RequestAt(settings.Endpoint!, "wallet/broadcasthex", new { transaction = signed.TransactionHex }, settings.Key)
+                : Request(node, "wallet/broadcasthex", new { transaction = signed.TransactionHex });
             var reply = await SendOnceAsync(request, token).ConfigureAwait(false);
             (state, detail) = InterpretBroadcast(reply, signed.Hash);
+        }
+        catch (HttpRequestException ex) when (seamless && ex.StatusCode == HttpStatusCode.PaymentRequired)
+        {
+            // 只有 CatFee 的 402 表示平台余额不足、交易未转发；原节点的 402 不按拒绝处理。
+            state = DirectPaymentState.NodeRejected;
+            detail = "CatFee 账户余额不足（HTTP 402），交易未转发；请给 CatFee 充值后重新确认。";
         }
         catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound
             or HttpStatusCode.UnprocessableEntity or HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)
         {
-            // HTTP 4xx 表示节点明确拒绝了本次请求（未处理），交易不可能已上链，可安全标记拒绝。
+            // HTTP 4xx 表示节点明确拒绝、交易未转发：可安全标记拒绝，由用户处理后再确认。
             state = DirectPaymentState.NodeRejected;
-            detail = "节点拒绝交易（HTTP " + (int)(ex.StatusCode ?? 0) + "）";
+            detail = (seamless ? "CatFee 无感节点拒绝交易（HTTP " : "节点拒绝交易（HTTP ") + (int)(ex.StatusCode ?? 0) + "），交易未转发。";
         }
         catch (Exception ex)
         {
             state = DirectPaymentState.AwaitingResult;
-            detail = ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests }
-                ? "节点限流或额度不足，请按交易哈希查回执。" : "没有收到有效的节点答复，请按交易哈希查回执。";
+            var rateLimited = ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests };
+            detail = seamless
+                ? (rateLimited ? "CatFee 无感节点限流（HTTP 429），请按交易哈希核对后再重试。"
+                    : "CatFee 无感节点没有返回有效结果，请按交易哈希核对（平台可能已处理，勿重复提交）。")
+                : rateLimited ? "节点限流或额度不足，请按交易哈希查回执。" : "没有收到有效的节点答复，请按交易哈希查回执。";
         }
-        LogPaymentState(signed.Hash, state, detail, stage);
+        LogPaymentState(signed.Hash, state, $"节点：{(seamless ? "CatFee 无感" : "原节点")}（{routeReason}）· {detail}", stage);
         return (state, detail);
     }
 
@@ -96,7 +133,7 @@ public sealed partial class DirectPaymentService : IDisposable
         root.TryGetProperty("blockNumber", out var block) && block.ValueKind == JsonValueKind.Number && block.TryGetInt64(out var height)
             && height > 0 ? height : null;
 
-    public async Task<DirectPaymentOutcome> SubmitReviewedAsync(DirectPayment payment, CancellationToken token, DirectPaymentLimits? limits = null)
+    public async Task<DirectPaymentOutcome> SubmitReviewedAsync(DirectPayment payment, CancellationToken token, DirectPaymentLimits? limits = null, string note = "")
     {
         var requestId = payment.RequestId.ToString("N");
         var known = await _ledger.FindDirectAsync(requestId, token).ConfigureAwait(false);
@@ -116,31 +153,15 @@ public sealed partial class DirectPaymentService : IDisposable
             return new(previous.Hash, previous.StatusText + "。本次没有再次提交。");
         }
 
-        DirectPaymentState state;
-        string detail;
-        try
-        {
-            using var request = Request(node, "wallet/broadcasthex", new { transaction = signed.TransactionHex });
-            var reply = await SendOnceAsync(request, token).ConfigureAwait(false);
-            (state, detail) = InterpretBroadcast(reply, signed.Hash);
-        }
-        catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound
-            or HttpStatusCode.UnprocessableEntity or HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)
-        {
-            // HTTP 4xx 表示节点明确拒绝了本次请求（未处理），交易不可能已上链，可安全标记拒绝。
-            state = DirectPaymentState.NodeRejected;
-            detail = "节点拒绝交易（HTTP " + (int)(ex.StatusCode ?? 0) + "）";
-        }
-        catch (Exception ex)
-        {
-            state = DirectPaymentState.AwaitingResult;
-            detail = ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests }
-                ? "节点限流或额度不足，请按交易哈希查回执。" : "没有收到有效的节点答复，请按交易哈希查回执。";
-        }
-        var message = state == DirectPaymentState.Submitted ? "节点已接收，等待链上确认。" : detail;
-        try { await _ledger.UpdateDirectAsync(signed.Hash, state, detail, CancellationToken.None).ConfigureAwait(false); }
+        // 普通转账同样走统一广播路由：先免费/质押带宽，其次钱包 TRX，都没有才用 CatFee 无感节点。
+        var bytes = DirectPaymentTransaction.EstimateBandwidth(payment, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        var (state, detail) = await BroadcastAsync(node, signed, token, "普通转账", payment.Owner, bytes).ConfigureAwait(false);
+        // 租赁凭据（平台实付）随记录一起入库，关闭弹窗后历史里仍能对账。
+        var stored = note.Length > 0 ? (detail.Length > 0 ? detail + "；" + note : note) : detail;
+        var message = state == DirectPaymentState.Submitted ? "节点已接收，等待链上确认。" : stored;
+        try { await _ledger.UpdateDirectAsync(signed.Hash, state, stored, CancellationToken.None).ConfigureAwait(false); }
         catch (Exception) { message += " 提交记录已保存，状态更新暂未写入数据库。"; }
-        LogPaymentState(signed.Hash, state, message);
+        // 广播结果已由 BroadcastAsync 记录（节点、原因、结果），这里不再重复记一条通用结果。
         return new(signed.Hash, message);
     }
 
@@ -151,6 +172,90 @@ public sealed partial class DirectPaymentService : IDisposable
             (uri.Scheme != "https" && uri.Scheme != "http"))
             throw new InvalidOperationException("请在节点设置中配置 TRON 主网");
         return node;
+    }
+
+    /// <summary>广播路由：与费用预估同一套资源规则——免费带宽 + 质押/委托带宽合起来够 400 字节就走原节点；
+    /// 带宽不够但钱包 TRX 够烧带宽也走原节点；两者都没有且配置了无感节点才走 CatFee。
+    /// 读不到资源余额时保持原节点，并在日志中标明「未读取」。</summary>
+    /// <summary>广播路由判断（与费用预估同一套规则：单个带宽来源必须覆盖整笔交易，免费与质押不能相加；
+    /// 带宽单价使用节点当前的链上费率，而不是固定 1000 SUN）。资源、余额、费率任一未知就保持原节点，
+    /// 绝不据此认定需要平台代付。</summary>
+    public static (bool Seamless, string Reason) DecideRoute(long? freeBytes, long? stakedBytes, long? trxSun,
+        long bytes, decimal? bandwidthPriceTrx)
+    {
+        if (freeBytes is null || stakedBytes is null) return (false, "资源余额未知（节点未返回带宽字段），保持原节点");
+        if (freeBytes >= bytes || stakedBytes >= bytes)
+            return (false, $"带宽足够（免费 {freeBytes:N0} / 质押 {stakedBytes:N0} 字节，单源需 ≥{bytes}）");
+        if (trxSun is null) return (false, "钱包余额未知，保持原节点");
+        if (bandwidthPriceTrx is not { } price) return (false, "链上带宽费率未知，保持原节点");
+        var cost = bytes * price;
+        var have = trxSun.Value / 1_000_000m;
+        if (have >= cost) return (false, $"带宽不足但钱包 TRX {have:0.######} 可付带宽费 {cost:0.######} TRX");
+        return (true, $"带宽不足且钱包 TRX {have:0.######} 不足以付带宽费 {cost:0.######} TRX，改走无感节点");
+    }
+
+    private async Task<(bool Seamless, string Reason)> ChooseBroadcastAsync(NodeConnection node, string owner, CancellationToken token, long bandwidthBytes)
+    {
+        if (owner.Length == 0) return (false, "未提供付款地址，无法判断带宽");
+        try
+        {
+            var hex = TronAddress.ToHex(owner);
+            using var resourceRequest = Request(node, "wallet/getaccountresource", new { address = hex, visible = false });
+            using var accountRequest = Request(node, "wallet/getaccount", new { address = hex, visible = false });
+            using var paramsRequest = Request(node, "wallet/getchainparameters", new { });
+            var resource = await SendOnceAsync(resourceRequest, token).ConfigureAwait(false);
+            var account = await SendOnceAsync(accountRequest, token).ConfigureAwait(false);
+            var chainParams = await SendOnceAsync(paramsRequest, token).ConfigureAwait(false);
+            long Long(JsonElement e, string name, long fallback = 0) =>
+                e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.TryGetInt64(out var n) ? n : fallback;
+            // 与预检同一套有效响应校验：正文不是对象、带 error/Error、success=false、statusCode、
+            // 空对象、地址缺失/null/不一致，一律视为「未知」（保持原节点）。
+            // 只有通过校验的响应里被省略的零值字段才补零。
+            static bool Failed(JsonElement e)
+            {
+                if (e.ValueKind != JsonValueKind.Object) return true;
+                foreach (var property in e.EnumerateObject())
+                    if (property.Name.Equals("error", StringComparison.OrdinalIgnoreCase)) return true;
+                if (e.TryGetProperty("success", out var success) && success.ValueKind == JsonValueKind.False) return true;
+                return e.TryGetProperty("statusCode", out _);
+            }
+            static bool AddressOk(JsonElement e, string hex) =>
+                e.TryGetProperty("address", out var a) && a.ValueKind == JsonValueKind.String &&
+                string.Equals(a.GetString(), hex, StringComparison.OrdinalIgnoreCase);
+            if (Failed(resource) || !resource.EnumerateObject().Any())
+                return (false, "钱包资源未知（节点返回错误或空响应），保持原节点");
+            if (Failed(account) || !AddressOk(account, hex))
+                return (false, "钱包余额未知（节点返回错误或地址缺失/不符），保持原节点");
+            if (Failed(chainParams))
+                return (false, "链上费率未知（节点返回错误），保持原节点");
+            long Free(string name, string used) => Long(resource, name) - Long(resource, used);
+            return DecideRoute(Free("freeNetLimit", "freeNetUsed"), Free("NetLimit", "NetUsed"),
+                Long(account, "balance"), bandwidthBytes, BandwidthPrice(chainParams));
+        }
+        catch (Exception) { return (false, "资源余额读取失败，保持原节点"); }
+    }
+
+    /// <summary>节点当前带宽费率（TRX/字节）；读不到返回 null，路由保持原节点，不按默认价猜。</summary>
+    private static decimal? BandwidthPrice(JsonElement chainParams)
+    {
+        if (chainParams.ValueKind != JsonValueKind.Object ||
+            !chainParams.TryGetProperty("chainParameter", out var list) || list.ValueKind != JsonValueKind.Array)
+            return null;
+        foreach (var item in list.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("key", out var key) &&
+                key.ValueKind == JsonValueKind.String && key.GetString() == "getTransactionFee" &&
+                item.TryGetProperty("value", out var value) && value.TryGetInt64(out var sun) && sun > 0)
+                return sun / 1_000_000m;
+        }
+        return null;
+    }
+    private static HttpRequestMessage RequestAt(string baseUrl, string route, object body, string? key)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, new Uri(baseUrl.TrimEnd('/') + "/" + route))
+        { Content = JsonContent.Create(body) };
+        if (key is { Length: > 0 }) request.Headers.Add("CF-NODE-KEY", key);
+        return request;
     }
 
     private static HttpRequestMessage Request(NodeConnection node, string route, object body)

@@ -17,8 +17,7 @@
   <ItemGroup>
     <Using Include="Xunit" />
     <Compile Include="../../src/Observer.Desktop/SessionObservationHistory.cs" Link="SessionObservationHistory.cs"/>
-    <Compile Include="../../src/Observer.Desktop/Tron4u/ManualEnergyRental.cs;../../src/Observer.Desktop/Tron4u/RentalStorage.cs;../../src/Observer.Desktop/Tron4u/Tron4uApi.cs" Link="Tron4u/%(Filename)%(Extension)"/>
-    <Compile Include="../../src/Observer.Desktop/Tron4u/SilentEnergyRental.cs" Link="Tron4u/SilentEnergyRental.cs"/>
+    <Compile Include="../../src/Observer.Desktop/CatFee/*.cs" Exclude="../../src/Observer.Desktop/CatFee/CatFeeDisbursementRental.cs" Link="CatFee/%(Filename)%(Extension)"/>
   </ItemGroup>
 
   <ItemGroup>

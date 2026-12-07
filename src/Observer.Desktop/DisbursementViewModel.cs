@@ -16,7 +16,9 @@ public sealed class DisbursementViewModel : BindableModel
     private readonly Dispatcher _dispatcher = Application.Current.Dispatcher;
     private readonly CancellationTokenSource _lifetime = new();
     private Task _stopCallbacks = Task.CompletedTask, _clearWork = Task.CompletedTask, _refreshWork = Task.CompletedTask, _settingsWork = Task.CompletedTask;
-    private readonly SemaphoreSlim _execution = new(1, 1);
+    // 并行执行：按任务编号登记正在跑的记录，同一任务不重复提交，不同任务互不阻塞。
+    private readonly HashSet<long> _running = [];
+    private readonly object _runningLock = new();
     private bool _shutdownRequested, _initialized, _executing, _loaded, _readFailed;
     private long _queueAfterId = long.MaxValue;
     private DisbursementRow? _selected;
@@ -26,10 +28,11 @@ public sealed class DisbursementViewModel : BindableModel
     private string _status = "";
 
     public DisbursementViewModel(ObserverStore observations, DisbursementStore ledger, ShellViewModel shell,
-        Func<string, CancellationToken, Task<DisbursementCandidate?>> match)
+        Func<string, CancellationToken, Task<DisbursementCandidate?>> match, ReceiptWatchViewModel? watch = null)
     {
         _ledger = ledger;
         _shell = shell;
+        ReceiptWatches = watch;
         _shell.MainWallets.PropertyChanged += ReviewWalletChanged;
         _engine = new DisbursementObservationLog(observations, ledger, match);
         Pages = new(long.MaxValue, ReadQueuePageAsync, row => Math.Abs(row.Id), e =>
@@ -61,7 +64,7 @@ public sealed class DisbursementViewModel : BindableModel
             var spent = await ledger.DailyCompletedSunAsync(token);
             return new DirectPaymentLimits(options.SingleLimit, options.DailyLimit, options.FeeLimitSun, day, spent);
         }, token);
-        ConfirmCommand = new AsyncParameterCommand(parameter => ConfirmExecuteAsync(parameter as DisbursementRow ?? Selected), Report);
+        ConfirmCommand = new AsyncParameterCommand(parameter => LaunchConfirmAsync(parameter as DisbursementRow ?? Selected), Report);
         CancelCommand = new AsyncParameterCommand(parameter => CancelAsync(parameter as DisbursementRow ?? Selected), Report);
         SettingsCommand = new AsyncCommand(() => _settingsWork = OpenSettingsAsync(), Report);
         ClearObservationsCommand = new AsyncCommand(() => _clearWork = ClearObservationsAsync(), Report);
@@ -75,6 +78,8 @@ public sealed class DisbursementViewModel : BindableModel
     }
 
     public CursorList<DisbursementRow,long> Pages { get; }
+    /// <summary>匹配地址收款观察（随静默代付页一起展示）。</summary>
+    public ReceiptWatchViewModel? ReceiptWatches { get; }
     public string TabTitle => "⇄    静默代付";
     public IReadOnlyList<ChoiceLabel> Filters => QueueStates;
     public ChoiceLabel Filter
@@ -106,8 +111,9 @@ public sealed class DisbursementViewModel : BindableModel
         get => _executing;
         private set { Set(ref _executing, value); Notify(nameof(CanConfirm)); }
     }
-    /// <summary>两跳执行入口：待确认/余额不足/费用不足/失败可执行；第一笔待确认可恢复核对；同一时刻只跑一笔。</summary>
-    public bool CanConfirm => !IsExecuting && Selected is { State: DisbursementState.AwaitingConfirmation or DisbursementState.InsufficientFunds
+    /// <summary>两跳执行入口：待确认/余额不足/费用不足/失败可执行；第一笔待确认可恢复核对。
+    /// 允许多笔并行执行：每笔的状态机与台账各自独立，租赁台账按地址加锁，互不影响。</summary>
+    public bool CanConfirm => Selected is { State: DisbursementState.AwaitingConfirmation or DisbursementState.InsufficientFunds
         or DisbursementState.FeeShortage or DisbursementState.Failed or DisbursementState.FirstPending };
     public string Status { get => _status; private set => Set(ref _status, value); }
     public string Details => Selected is not { } row
@@ -163,12 +169,34 @@ public sealed class DisbursementViewModel : BindableModel
         RequestShutdown();
         try { await Task.WhenAll(_engine.StopAsync(), _stopCallbacks, _clearWork, _refreshWork, _settingsWork); }
         catch (Exception ex) { App.Log(ex); }
-        await _execution.WaitAsync();
-        _execution.Release();
+        while (RunningCount > 0) await Task.Delay(100);
+
         _engine.Dispose();
     }
 
     public Task RefreshAsync() => _shutdownRequested ? Task.CompletedTask : _refreshWork = Pages.RefreshAsync();
+
+    private int RunningCount { get { lock (_runningLock) return _running.Count; } }
+
+    /// <summary>登记一笔正在执行的任务；同一任务重复点击直接拒绝，不同任务可以并行。</summary>
+    private bool TryBeginExecution(long taskId)
+    {
+        lock (_runningLock)
+        {
+            if (!_running.Add(taskId)) return false;
+            if (_running.Count > 0) IsExecuting = true;
+        }
+        return true;
+    }
+
+    private void EndExecution(long taskId)
+    {
+        lock (_runningLock)
+        {
+            _running.Remove(taskId);
+            if (_running.Count == 0) IsExecuting = false;
+        }
+    }
 
     private async Task<IReadOnlyList<DisbursementRow>> ReadQueuePageAsync(long before, int take, CancellationToken token)
     {
@@ -210,8 +238,7 @@ public sealed class DisbursementViewModel : BindableModel
     {
         if (row == null || row.Id <= _queueAfterId) return;
         if (_shutdownRequested || !CanConfirm) { Status = "当前记录状态不能执行：" + row.StateText; return; }
-        if (!await _execution.WaitAsync(0)) { Status = "已有两跳转账正在执行，请等待完成"; return; }
-        IsExecuting = true;
+        if (!TryBeginExecution(row.Id)) { Status = $"任务 #{row.Id} 正在执行，无需重复提交"; return; }
         try
         {
             var payment = _shell.CreateDisbursementPayment(row);
@@ -282,6 +309,12 @@ public sealed class DisbursementViewModel : BindableModel
                 Status = "执行中断，可在「转账记录 → 代付记录」核对最新进度。";
                 return;
             }
+            // 两笔都成功后自动把匹配地址加入「收款观察」，并立即刷新该栏目（不依赖后台轮询）。
+            if (outcome.State == DisbursementState.Completed && ReceiptWatches != null)
+            {
+                var added = await ReceiptWatches.AddFromTaskAsync(row.MatchedAddress, $"任务 #{row.Id}");
+                App.LogActivity($"代付任务 #{row.Id} · 收款观察 · " + (added ? $"已加入匹配地址 {row.MatchedAddress}（24 小时）" : "该地址已在观察名单中"));
+            }
             App.LogActivity($"代付任务 #{row.Id} · {(row with { State = outcome.State }).StateText} · {outcome.Message}");
             Status = outcome.State switch
             {
@@ -292,8 +325,7 @@ public sealed class DisbursementViewModel : BindableModel
         }
         finally
         {
-            _execution.Release();
-            IsExecuting = false;
+            EndExecution(row.Id);
             if (_shell.SelectedTab == ShellTabs.Disbursement) await RefreshAsync();
             else await Payments.RefreshTaskHistoryIfVisibleAsync();
         }
@@ -353,6 +385,19 @@ public sealed class DisbursementViewModel : BindableModel
     }
 
     private void Report(Exception ex) { App.Log(ex); Status = "当前操作未完成：" + ex.GetType().Name; }
+
+    /// <summary>确认执行不等整个两跳跑完：立刻返回，让用户可以继续选择其他任务并行执行。</summary>
+    private Task LaunchConfirmAsync(DisbursementRow? row)
+    {
+        _ = RunConfirmAsync(row);
+        return Task.CompletedTask;
+    }
+
+    private async Task RunConfirmAsync(DisbursementRow? row)
+    {
+        try { await ConfirmExecuteAsync(row); }
+        catch (Exception ex) { Report(ex); }
+    }
 
     internal void OnTabActivated() => _ = RefreshAsync();
 }

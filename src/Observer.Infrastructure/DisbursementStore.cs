@@ -49,6 +49,12 @@ public sealed class DisbursementStore
                 SecondHash TEXT NOT NULL DEFAULT '',
                 FeeHash TEXT NOT NULL DEFAULT '',
                 FirstAmountSun INTEGER NOT NULL DEFAULT 0,
+                MainAddress TEXT NOT NULL DEFAULT '',
+                RentNote TEXT NOT NULL DEFAULT '',
+                FirstFeeSun INTEGER NOT NULL DEFAULT 0,
+                FirstNetUsage INTEGER NOT NULL DEFAULT 0,
+                SecondFeeSun INTEGER NOT NULL DEFAULT 0,
+                SecondNetUsage INTEGER NOT NULL DEFAULT 0,
                 CreatedUtc INTEGER NOT NULL,
                 ConfirmedUtc INTEGER NOT NULL DEFAULT 0,
                 FirstBroadcastUtc INTEGER NOT NULL DEFAULT 0,
@@ -71,6 +77,49 @@ public sealed class DisbursementStore
         if (Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) == 0)
         {
             cmd.CommandText = "ALTER TABLE Disbursements ADD COLUMN FirstAmountSun INTEGER NOT NULL DEFAULT 0";
+            cmd.ExecuteNonQuery();
+        }
+        // 代付记录明细：付款主钱包、能量方案摘要、两跳实付 TRX 与带宽/能量用量。
+        foreach (var (name, type) in new[]
+        {
+            ("MainAddress", "TEXT NOT NULL DEFAULT ''"), ("RentNote", "TEXT NOT NULL DEFAULT ''"),
+            ("FirstFeeSun", "INTEGER NOT NULL DEFAULT 0"), ("FirstNetUsage", "INTEGER NOT NULL DEFAULT 0"),
+            ("SecondFeeSun", "INTEGER NOT NULL DEFAULT 0"), ("SecondNetUsage", "INTEGER NOT NULL DEFAULT 0"),
+            ("FirstEnergyUsage", "INTEGER NOT NULL DEFAULT 0"), ("SecondEnergyUsage", "INTEGER NOT NULL DEFAULT 0")
+        })
+        {
+            cmd.CommandText = "SELECT COUNT(*) FROM pragma_table_info('Disbursements') WHERE name='" + name + "'";
+            if (Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) != 0) continue;
+            cmd.CommandText = "ALTER TABLE Disbursements ADD COLUMN " + name + " " + type;
+            cmd.ExecuteNonQuery();
+        }
+        // 匹配地址收款观察：观察名单永久保存；到期的观察保留记录、停止查询。
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS ReceiptWatches(
+                Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                Address TEXT NOT NULL,
+                Label TEXT NOT NULL DEFAULT '',
+                CreatedUtc INTEGER NOT NULL,
+                WatchHours INTEGER NOT NULL DEFAULT 24,
+                LastCheckedUtc INTEGER NOT NULL DEFAULT 0,
+                ManuallyAdded INTEGER NOT NULL DEFAULT 0);
+            CREATE INDEX IF NOT EXISTS ix_receipt_watch_address ON ReceiptWatches(Address);
+            CREATE TABLE IF NOT EXISTS ReceiptPayments(
+                Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                WatchId INTEGER NOT NULL,
+                TxHash TEXT NOT NULL,
+                Sender TEXT NOT NULL,
+                AmountSun INTEGER NOT NULL,
+                BlockTimeUtc INTEGER NOT NULL,
+                RecordedUtc INTEGER NOT NULL,
+                UNIQUE(WatchId,TxHash));
+            CREATE INDEX IF NOT EXISTS ix_receipt_payment_watch ON ReceiptPayments(WatchId,Id DESC);
+            """;
+        cmd.ExecuteNonQuery();
+        cmd.CommandText = "SELECT COUNT(*) FROM pragma_table_info('ReceiptWatches') WHERE name='ManuallyAdded'";
+        if (Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) == 0)
+        {
+            cmd.CommandText = "ALTER TABLE ReceiptWatches ADD COLUMN ManuallyAdded INTEGER NOT NULL DEFAULT 0";
             cmd.ExecuteNonQuery();
         }
         cmd.CommandText = TaskWalletAudit.Schema;
@@ -170,15 +219,16 @@ public sealed class DisbursementStore
             });
     }
 
-    /// <summary>确认执行前写入确认金额与时间；仅 AwaitingConfirmation / InsufficientFunds / FeeShortage / Failed 可进入 Paying。</summary>
-    public async Task ConfirmAsync(long id, long amountSun, CancellationToken token = default)
+    /// <summary>确认执行前写入确认金额、付款主钱包与时间；仅 AwaitingConfirmation / InsufficientFunds / FeeShortage / Failed 可进入 Paying。</summary>
+    public async Task ConfirmAsync(long id, long amountSun, string mainAddress = "", CancellationToken token = default)
     {
         await UpdateAsync(id, token, @"
-            UPDATE Disbursements SET AmountSun=$amount,ConfirmedUtc=$now,State=$state,Error='',UpdatedUtc=$now
+            UPDATE Disbursements SET AmountSun=$amount,MainAddress=$main,ConfirmedUtc=$now,State=$state,Error='',UpdatedUtc=$now
             WHERE Id=$id AND State IN ($await,$funds,$fee,$failed)",
             cmd =>
             {
                 cmd.Parameters.AddWithValue("$amount", amountSun);
+                cmd.Parameters.AddWithValue("$main", mainAddress);
                 cmd.Parameters.AddWithValue("$state", (int)DisbursementState.Paying);
                 cmd.Parameters.AddWithValue("$await", (int)DisbursementState.AwaitingConfirmation);
                 cmd.Parameters.AddWithValue("$funds", (int)DisbursementState.InsufficientFunds);
@@ -265,16 +315,39 @@ public sealed class DisbursementStore
             });
     }
 
-    public async Task FirstConfirmedAsync(long id, long confirmedUtc, CancellationToken token = default)
+    /// <summary>第一笔确认：记录确认时间、该笔链上实付 TRX、带宽/能量用量与能量方案摘要。</summary>
+    public async Task FirstConfirmedAsync(long id, long confirmedUtc, long feeSun = 0, long netUsage = 0, string note = "",
+        long energyUsage = 0, CancellationToken token = default)
     {
         await UpdateAsync(id, token, @"
-            UPDATE Disbursements SET FirstConfirmedUtc=$confirmed,State=$state,UpdatedUtc=$now
+            UPDATE Disbursements SET FirstConfirmedUtc=$confirmed,FirstFeeSun=$fee,FirstNetUsage=$net,FirstEnergyUsage=$energy,
+                RentNote=CASE WHEN $note='' THEN RentNote ELSE $note END,State=$state,UpdatedUtc=$now
             WHERE Id=$id AND State=$expected",
             cmd =>
             {
                 cmd.Parameters.AddWithValue("$confirmed", confirmedUtc);
+                cmd.Parameters.AddWithValue("$fee", feeSun);
+                cmd.Parameters.AddWithValue("$net", netUsage);
+                cmd.Parameters.AddWithValue("$energy", energyUsage);
+                cmd.Parameters.AddWithValue("$note", note);
                 cmd.Parameters.AddWithValue("$state", (int)DisbursementState.Paying);
                 cmd.Parameters.AddWithValue("$expected", (int)DisbursementState.FirstPending);
+            });
+    }
+
+    /// <summary>记录失败那一跳的实际链上花费（TRX、带宽、能量），失败也留完整明细。</summary>
+    public async Task RecordFailureCostAsync(long id, bool second, long feeSun, long netUsage, long energyUsage,
+        CancellationToken token = default)
+    {
+        await UpdateAsync(id, token, $"""
+            UPDATE Disbursements SET {(second ? "SecondFeeSun=$fee,SecondNetUsage=$net,SecondEnergyUsage=$energy" : "FirstFeeSun=$fee,FirstNetUsage=$net,FirstEnergyUsage=$energy")},UpdatedUtc=$now
+            WHERE Id=$id
+            """,
+            cmd =>
+            {
+                cmd.Parameters.AddWithValue("$fee", feeSun);
+                cmd.Parameters.AddWithValue("$net", netUsage);
+                cmd.Parameters.AddWithValue("$energy", energyUsage);
             });
     }
 
@@ -292,14 +365,22 @@ public sealed class DisbursementStore
             });
     }
 
-    public async Task CompleteAsync(long id, CancellationToken token = default)
+    /// <summary>第二笔完成：记录该笔链上实付 TRX、带宽/能量用量，并把第二跳的能量方案追加到摘要。</summary>
+    public async Task CompleteAsync(long id, long feeSun = 0, long netUsage = 0, string note = "", long energyUsage = 0,
+        CancellationToken token = default)
     {
         await UpdateAsync(id, token, """
-            UPDATE Disbursements SET CompletedUtc=$now,State=$state,Error='',UpdatedUtc=$now
+            UPDATE Disbursements SET CompletedUtc=$now,SecondFeeSun=$fee,SecondNetUsage=$net,SecondEnergyUsage=$energy,
+                RentNote=CASE WHEN $note='' THEN RentNote ELSE CASE WHEN RentNote='' THEN $note ELSE RentNote || '；' || $note END END,
+                State=$state,Error='',UpdatedUtc=$now
             WHERE Id=$id AND State=$expected
             """,
             cmd =>
             {
+                cmd.Parameters.AddWithValue("$fee", feeSun);
+                cmd.Parameters.AddWithValue("$net", netUsage);
+                cmd.Parameters.AddWithValue("$energy", energyUsage);
+                cmd.Parameters.AddWithValue("$note", note);
                 cmd.Parameters.AddWithValue("$state", (int)DisbursementState.Completed);
                 cmd.Parameters.AddWithValue("$expected", (int)DisbursementState.SecondPending);
             });
@@ -558,6 +639,208 @@ public sealed class DisbursementStore
         return Convert.ToInt64(await cmd.ExecuteScalarAsync(token), CultureInfo.InvariantCulture);
     }
 
+    // ── 匹配地址收款观察：观察名单与收到的付款永久保存，可整条或全部删除 ──
+
+    /// <summary>新增观察：记录观察起始时间与观察时长（默认 24 小时），到期后停止查询但记录保留。</summary>
+    public async Task<long> AddReceiptWatchAsync(string address, string label, int watchHours, CancellationToken token = default)
+    {
+        _ = TronAddress.ToHex(address);
+        if (watchHours is < 1 or > 24 * 365) throw new ArgumentOutOfRangeException(nameof(watchHours));
+        await _writer.WaitAsync(token);
+        try
+        {
+            await using var c = await OpenAsync(token);
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "INSERT INTO ReceiptWatches(Address,Label,CreatedUtc,WatchHours,ManuallyAdded) VALUES($a,$l,$now,$h,1);SELECT last_insert_rowid();";
+            cmd.Parameters.AddWithValue("$a", address);
+            cmd.Parameters.AddWithValue("$l", label);
+            cmd.Parameters.AddWithValue("$h", watchHours);
+            cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            return Convert.ToInt64(await cmd.ExecuteScalarAsync(token), CultureInfo.InvariantCulture);
+        }
+        finally { _writer.Release(); }
+    }
+
+    /// <summary>转账成功后自动把匹配地址加入收款观察（同一地址已有观察记录时不重复添加）。</summary>
+    public async Task<bool> EnsureReceiptWatchAsync(string address, string label, int watchHours, CancellationToken token = default)
+    {
+        _ = TronAddress.ToHex(address);
+        if (watchHours is < 1 or > 24 * 365) throw new ArgumentOutOfRangeException(nameof(watchHours));
+        await _writer.WaitAsync(token);
+        try
+        {
+            await using var c = await OpenAsync(token);
+            using var check = c.CreateCommand();
+            check.CommandText = "SELECT COUNT(*) FROM ReceiptWatches WHERE Address=$a";
+            check.Parameters.AddWithValue("$a", address);
+            if (Convert.ToInt64(await check.ExecuteScalarAsync(token), CultureInfo.InvariantCulture) > 0) return false;
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "INSERT INTO ReceiptWatches(Address,Label,CreatedUtc,WatchHours) VALUES($a,$l,$now,$h)";
+            cmd.Parameters.AddWithValue("$a", address);
+            cmd.Parameters.AddWithValue("$l", label);
+            cmd.Parameters.AddWithValue("$h", watchHours);
+            cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            await cmd.ExecuteNonQueryAsync(token);
+            return true;
+        }
+        finally { _writer.Release(); }
+    }
+
+    public async Task<IReadOnlyList<ReceiptWatchRow>> ReadReceiptWatchesAsync(CancellationToken token = default)
+    {
+        await using var c = await OpenAsync(token);
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT Id,Address,Label,CreatedUtc,WatchHours,LastCheckedUtc FROM ReceiptWatches ORDER BY Id DESC";
+        using var reader = await cmd.ExecuteReaderAsync(token);
+        var rows = new List<ReceiptWatchRow>();
+        while (await reader.ReadAsync(token))
+            rows.Add(new(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetInt64(3), reader.GetInt32(4), reader.GetInt64(5)));
+        return rows;
+    }
+
+    // Earlier clients recorded automatic rows with the exact label "任务 #<id>".
+    private const string ManualReceiptWatch = """
+        (ManuallyAdded=1 OR NOT (Label GLOB '任务 #[0-9]*' AND SUBSTR(Label,5) NOT GLOB '*[^0-9]*'))
+        """;
+
+    public async Task<IReadOnlyList<ReceiptWatchRow>> ReadManualReceiptWatchesPageAsync(long before, int take, CancellationToken token,
+        long? activeAfter = null)
+    {
+        await using var c = await OpenAsync(token);
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            SELECT Id,Address,Label,CreatedUtc,WatchHours,LastCheckedUtc FROM ReceiptWatches
+            WHERE Id<$before AND
+            """ + " " + ManualReceiptWatch +
+            (activeAfter.HasValue ? " AND CreatedUtc+WatchHours*3600000>$activeAfter" : "") + " ORDER BY Id DESC LIMIT $take";
+        cmd.Parameters.AddWithValue("$before", before);
+        cmd.Parameters.AddWithValue("$take", Math.Clamp(take, 1, 101));
+        if (activeAfter.HasValue) cmd.Parameters.AddWithValue("$activeAfter", activeAfter.Value);
+        using var reader = await cmd.ExecuteReaderAsync(token);
+        var rows = new List<ReceiptWatchRow>();
+        while (await reader.ReadAsync(token))
+            rows.Add(new(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetInt64(3), reader.GetInt32(4), reader.GetInt64(5)));
+        return rows;
+    }
+
+    public async Task DeleteManualReceiptWatchesAsync(long? id, CancellationToken token)
+    {
+        await _writer.WaitAsync(token);
+        try
+        {
+            await using var c = await OpenAsync(token);
+            using var tx = c.BeginTransaction();
+            using var cmd = c.CreateCommand();
+            cmd.Transaction = tx;
+            var scope = ManualReceiptWatch + (id.HasValue ? " AND Id=$id" : "");
+            if (id.HasValue) cmd.Parameters.AddWithValue("$id", id.Value);
+            cmd.CommandText = "DELETE FROM ReceiptPayments WHERE WatchId IN (SELECT Id FROM ReceiptWatches WHERE " + scope + ")";
+            await cmd.ExecuteNonQueryAsync(token);
+            cmd.CommandText = "DELETE FROM ReceiptWatches WHERE " + scope;
+            await cmd.ExecuteNonQueryAsync(token);
+            tx.Commit();
+        }
+        finally { _writer.Release(); }
+    }
+
+    public async Task TouchReceiptWatchAsync(long id, long checkedUtc, CancellationToken token = default)
+    {
+        await _writer.WaitAsync(token);
+        try
+        {
+            await using var c = await OpenAsync(token);
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "UPDATE ReceiptWatches SET LastCheckedUtc=$now WHERE Id=$id";
+            cmd.Parameters.AddWithValue("$id", id);
+            cmd.Parameters.AddWithValue("$now", checkedUtc);
+            await cmd.ExecuteNonQueryAsync(token);
+        }
+        finally { _writer.Release(); }
+    }
+
+    /// <summary>记录观察到的收款（同一观察内按交易哈希去重，重复查询不会重复插入）。</summary>
+    public async Task<int> AddReceiptPaymentsAsync(long watchId,
+        IReadOnlyList<(string TxHash, string Sender, long AmountSun, long BlockTimeUtc)> payments, CancellationToken token = default)
+    {
+        if (payments.Count == 0) return 0;
+        await _writer.WaitAsync(token);
+        try
+        {
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            await using var c = await OpenAsync(token);
+            using var tx = (SqliteTransaction)await c.BeginTransactionAsync(token);
+            var added = 0;
+            foreach (var (hash, sender, amount, blockTime) in payments)
+            {
+                using var cmd = c.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "INSERT OR IGNORE INTO ReceiptPayments(WatchId,TxHash,Sender,AmountSun,BlockTimeUtc,RecordedUtc) VALUES($w,$h,$s,$a,$b,$now)";
+                cmd.Parameters.AddWithValue("$w", watchId);
+                cmd.Parameters.AddWithValue("$h", hash);
+                cmd.Parameters.AddWithValue("$s", sender);
+                cmd.Parameters.AddWithValue("$a", amount);
+                cmd.Parameters.AddWithValue("$b", blockTime);
+                cmd.Parameters.AddWithValue("$now", now);
+                added += await cmd.ExecuteNonQueryAsync(token);
+            }
+            await tx.CommitAsync(token);
+            return added;
+        }
+        finally { _writer.Release(); }
+    }
+
+    public async Task<IReadOnlyList<ReceiptPaymentRow>> ReadReceiptPaymentsAsync(long watchId, CancellationToken token = default)
+    {
+        await using var c = await OpenAsync(token);
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT Id,WatchId,TxHash,Sender,AmountSun,BlockTimeUtc FROM ReceiptPayments WHERE WatchId=$w ORDER BY BlockTimeUtc DESC,Id DESC";
+        cmd.Parameters.AddWithValue("$w", watchId);
+        using var reader = await cmd.ExecuteReaderAsync(token);
+        var rows = new List<ReceiptPaymentRow>();
+        while (await reader.ReadAsync(token))
+            rows.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2), reader.GetString(3), reader.GetInt64(4), reader.GetInt64(5)));
+        return rows;
+    }
+
+    public async Task DeleteReceiptWatchAsync(long id, CancellationToken token = default)
+    {
+        await _writer.WaitAsync(token);
+        try
+        {
+            await using var c = await OpenAsync(token);
+            using var tx = (SqliteTransaction)await c.BeginTransactionAsync(token);
+            foreach (var sql in new[] { "DELETE FROM ReceiptPayments WHERE WatchId=$id", "DELETE FROM ReceiptWatches WHERE Id=$id" })
+            {
+                using var cmd = c.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = sql;
+                cmd.Parameters.AddWithValue("$id", id);
+                await cmd.ExecuteNonQueryAsync(token);
+            }
+            await tx.CommitAsync(token);
+        }
+        finally { _writer.Release(); }
+    }
+
+    public async Task DeleteAllReceiptWatchesAsync(CancellationToken token = default)
+    {
+        await _writer.WaitAsync(token);
+        try
+        {
+            await using var c = await OpenAsync(token);
+            using var tx = (SqliteTransaction)await c.BeginTransactionAsync(token);
+            foreach (var sql in new[] { "DELETE FROM ReceiptPayments", "DELETE FROM ReceiptWatches" })
+            {
+                using var cmd = c.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = sql;
+                await cmd.ExecuteNonQueryAsync(token);
+            }
+            await tx.CommitAsync(token);
+        }
+        finally { _writer.Release(); }
+    }
+
     public DisbursementOptions Settings()
     {
         using var c = Open();
@@ -614,6 +897,7 @@ public sealed class DisbursementStore
     private const string SelectOne = """
         SELECT Id,ObservationId,WatchLabel,CAddress,BAddress,ObservedSun,AmountSun,AmountMode,State,Error,
                MatchedAddress,KeyReference,MatchedSuffix,MatchedRegisteredUtc,FirstHash,SecondHash,FeeHash,FirstAmountSun,
+               MainAddress,RentNote,FirstFeeSun,FirstNetUsage,SecondFeeSun,SecondNetUsage,FirstEnergyUsage,SecondEnergyUsage,
                CreatedUtc,ConfirmedUtc,FirstBroadcastUtc,FirstConfirmedUtc,SecondBroadcastUtc,CompletedUtc,UpdatedUtc
         FROM Disbursements
         """;
@@ -623,9 +907,10 @@ public sealed class DisbursementStore
         UsdtAmount.FromSun(r.GetInt64(5)), UsdtAmount.FromSun(r.GetInt64(6)), (DisbursementAmountMode)r.GetInt64(7),
         (DisbursementState)r.GetInt64(8), r.GetString(9), r.GetString(10), r.GetString(11),
         r.GetInt32(12), r.GetInt64(13), r.GetString(14), r.GetString(15),
-        r.GetInt64(18), r.GetInt64(19), r.GetInt64(20), r.GetInt64(21), r.GetInt64(22), r.GetInt64(23), r.GetInt64(24),
-        r.GetString(16), r.GetInt64(17))
-        { LastWalletCheck = TaskWalletAudit.Read(r, 25) };
+        r.GetInt64(26), r.GetInt64(27), r.GetInt64(28), r.GetInt64(29), r.GetInt64(30), r.GetInt64(31), r.GetInt64(32),
+        r.GetString(16), r.GetInt64(17), r.GetString(18), r.GetString(19), r.GetInt64(20), r.GetInt64(21), r.GetInt64(22), r.GetInt64(23),
+        r.GetInt64(24), r.GetInt64(25))
+        { LastWalletCheck = TaskWalletAudit.Read(r, 33) };
 
     private async Task UpdateAsync(long id, CancellationToken token, string sql, Action<SqliteCommand> add)
     {
@@ -655,4 +940,27 @@ public sealed class DisbursementStore
         }
         catch { await c.DisposeAsync(); throw; }
     }
+}
+
+/// <summary>匹配地址收款观察的名单行（ObserveUntil = CreatedUtc + WatchHours）。</summary>
+public sealed record ReceiptWatchRow(long Id, string Address, string Label, long CreatedUtc, int WatchHours, long LastCheckedUtc)
+{
+    public DateTimeOffset ObserveUntil => DateTimeOffset.FromUnixTimeMilliseconds(CreatedUtc).AddHours(WatchHours);
+    public bool Active => DateTimeOffset.UtcNow < ObserveUntil;
+    public string RemainingText
+    {
+        get
+        {
+            var left = ObserveUntil - DateTimeOffset.UtcNow;
+            return left <= TimeSpan.Zero ? "已结束" : left.TotalHours >= 1 ? $"剩余 {left.TotalHours:0.#} 小时" : $"剩余 {left.TotalMinutes:0} 分钟";
+        }
+    }
+    public string CreatedText => DateTimeOffset.FromUnixTimeMilliseconds(CreatedUtc).ToLocalTime().ToString("MM-dd HH:mm");
+}
+
+/// <summary>观察到的收款明细（付款方、金额、区块时间）。</summary>
+public sealed record ReceiptPaymentRow(long Id, long WatchId, string TxHash, string Sender, long AmountSun, long BlockTimeUtc)
+{
+    public string AmountText => UsdtAmount.SunText(AmountSun);
+    public string TimeText => DateTimeOffset.FromUnixTimeMilliseconds(BlockTimeUtc).ToLocalTime().ToString("MM-dd HH:mm:ss");
 }

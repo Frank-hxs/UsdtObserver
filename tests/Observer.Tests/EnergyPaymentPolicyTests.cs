@@ -82,6 +82,24 @@ public sealed class EnergyPaymentPolicyTests
     }
 
     [Fact]
+    public void PlatformUsdtBalanceCanPayTheRent()
+    {
+        // 平台默认先扣 TRX，TRX 不足按实时汇率扣 USDT：0.4 TRX + 20 USDT 足够付 1 TRX 租金。
+        var decision = EnergyPaymentDecision.Evaluate(energyUsed: 65_000, availableEnergy: 0, burnTrx: 27.3m,
+            unitEnergy: 65_000, lotPrice: 1m, platformBalanceTrx: 0.4m, platformBalanceUsdt: 20m, stock: 130_000);
+        Assert.Equal(EnergyPaymentAction.Rent, decision.Action);
+    }
+
+    [Fact]
+    public void TrxOnlyBalanceBelowRentFallsBackToBurn()
+    {
+        var decision = EnergyPaymentDecision.Evaluate(energyUsed: 65_000, availableEnergy: 0, burnTrx: 27.3m,
+            unitEnergy: 65_000, lotPrice: 1m, platformBalanceTrx: 0.4m, stock: 130_000);
+        Assert.Equal(EnergyPaymentAction.Burn, decision.Action);
+        Assert.Contains("平台余额不足", decision.Reason);
+    }
+
+    [Fact]
     public void BurnsWhenPlatformBalanceInsufficient()
     {
         var decision = EnergyPaymentDecision.Evaluate(energyUsed: 65_000, availableEnergy: 0, burnTrx: 27.3m,

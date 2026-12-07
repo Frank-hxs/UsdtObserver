@@ -54,7 +54,7 @@ public static class WalletGenerationProtocol
     public static string SafeErrorCode(string code) => code switch
     {
         "WorkerUnavailable" or "StartupFailed" or "ProtocolError" or "ParentDisconnected" or
-        "VaultUnavailable" or "CatalogUnavailable" or "DiskSpaceLow" or "AlreadyRunning" or
+        "VaultUnavailable" or "CatalogUnavailable" or "MySqlConfigurationUnavailable" or "DiskSpaceLow" or "AlreadyRunning" or
         "MainWalletPermissionDenied" or "MainWalletUnavailable" or "MainWalletConflict" or
         "WorkerFailed" or "StopTimedOut" or "TerminationFailed" or "NoWorkerStatus" or
         "WorkerDisconnected" or "UnexpectedStop" => code,

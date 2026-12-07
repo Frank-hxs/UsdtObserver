@@ -64,6 +64,7 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
             if (_selectedTab == ShellTabs.Notices) NoticePages.Cancel();
             if (_selectedTab == ShellTabs.Quality) HealthPages.Cancel();
             if (_selectedTab == ShellTabs.WalletTransfers) WalletTransfers.SetVisible(false);
+            if (_selectedTab == ShellTabs.ReceiptWatch) WalletTransfers.ReceiptObservation.SetVisible(false);
             if (_selectedTab == ShellTabs.Follow) Follow.Cancel();
             Notifications.SetVisible(value == ShellTabs.Notifications);
             _selectedTab = value; Changed();
@@ -73,6 +74,7 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
             if (value is ShellTabs.MainWallets or ShellTabs.Disbursement) MainWallets.RefreshOutgoingWhenVisible();
             if (value == ShellTabs.Disbursement) Disbursements.OnTabActivated();
             if (value == ShellTabs.WalletTransfers) WalletTransfers.SetVisible(true);
+            if (value == ShellTabs.ReceiptWatch) WalletTransfers.ReceiptObservation.SetVisible(true);
             if (value == ShellTabs.Risks) _ = RiskPages.RefreshAsync();
             if (value == ShellTabs.Notices) _ = NoticePages.RefreshAsync();
             if (value == ShellTabs.Quality) { UpdateRequestHealth(); _ = HealthPages.RefreshAsync(); }
@@ -132,6 +134,15 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
         OwnWalletCatalogStore? walletCatalog = null, string? configurationPath = null, IAddressHistoryReader? walletHistory = null)
     {
         _store = store; _engine = engine; _probe = probe;
+        // CatFee 无感能量节点配置来自「设置与维护 → CatFee 能量租赁」里保存的节点域名/密钥。
+        try
+        {
+            new CatFeeNodeCredential(new ApplicationPaths(AppContext.BaseDirectory).ConfigurationDirectory).Read().Apply();
+        }
+        catch (Exception ex) when (ex is RentalIssue or System.IO.IOException or UnauthorizedAccessException)
+        {
+            DirectPaymentService.ConfigureSeamlessNode(null, null);
+        }
         TaskPages = new(Monitors, 50); NodePages = new(RequestHealth, 10);
         Monitors.CollectionChanged += (_, _) => TaskPages.Refresh();
         RiskPages = new(long.MaxValue, (key, take, ct) => Task.Run(() => store.RiskEvidencePage(key, take, ct), ct), row => row.Id, Report);
@@ -156,7 +167,10 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
         var publicCatalog = walletCatalog ?? new OwnWalletCatalogStore(
             System.IO.Path.Combine(System.IO.Path.GetDirectoryName(store.DatabasePath)!, "Wallets", "catalog.db"),
             store.DatabasePath);
-        WalletCatalog = new(publicCatalog);
+        // 地址库查找：命中后按跨分片（含旧版基础钱包库）读取私钥并显示。
+        var catalogVaultPath = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(publicCatalog.DatabasePath)!, "wallet-vault.db");
+        WalletCatalog = new(publicCatalog, (address, token) =>
+            MySqlPlainWalletStore.ReadPrivateKeyByAddressAcrossShardsAsync(catalogVaultPath, address, token));
         var vaultPath = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(publicCatalog.DatabasePath)!, "wallet-vault.db");
         MainWallets = new(vaultPath, store, engine.ReadOnlyRequests);
         var historyStore = WalletHistoryStore.ForMainWallets(vaultPath);

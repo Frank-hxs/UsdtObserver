@@ -4,10 +4,16 @@ namespace Observer.Infrastructure;
 public sealed record DisbursementHopPreview(decimal? EnergyTrx, decimal? BandwidthTrx, decimal? TotalTrx, long? EnergyUsed, string Notice)
 {
     internal string ReadIssue { get; init; } = "";
+    /// <summary>全额链上费用（不扣除已有能量覆盖的部分）：签名时的 fee_limit 必须按它设置，避免能量中途消失时无法用 TRX 补足。</summary>
+    public decimal? GrossTotalTrx { get; init; }
     public static DisbursementHopPreview FromFees(DirectPaymentFees? fees) => fees == null
         ? new(null, null, null, null, "本次未取得节点估算")
         : new(fees.EnergyTrx ?? fees.GrossEnergyTrx, fees.BandwidthTrx ?? fees.GrossBandwidthTrx, fees.TotalTrx,
-            fees.EnergyUsed, fees.Notice) { ReadIssue = fees.ReadIssue };
+            fees.EnergyUsed, fees.Notice)
+        {
+            ReadIssue = fees.ReadIssue,
+            GrossTotalTrx = fees.GrossEnergyTrx + fees.GrossBandwidthTrx
+        };
 
     public string Summary => TotalTrx is { } total
         ? $"{total:0.######} TRX" + (EnergyUsed is { } energy ? $"（能量 {energy:N0}）" : "")
@@ -24,7 +30,7 @@ public sealed record DisbursementHopEnergyPlan(string Text, EnergyPaymentDecisio
         {
             EnergyPaymentAction.UseExisting => new(decision.Reason + "。本次平台租金上限 0 TRX。", decision),
             EnergyPaymentAction.Rent => new(decision.Reason + (decision.RequiresCostReview
-                ? " 此报价需核对，已暂停支出。" : $" 本次确认的平台租金上限 {decision.RentTrx:0.######} TRX。"), decision),
+                ? " 此报价需核对，已暂停支出。" : $" 预计租金 {decision.RentTrx:0.######} TRX，实际扣款由平台下单时确定。"), decision),
             _ => new(decision.Reason + "。本次平台租金上限 0 TRX。", decision)
         };
     }

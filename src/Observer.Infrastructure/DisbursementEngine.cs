@@ -173,7 +173,7 @@ public sealed class DisbursementEngine : IDisposable
             var mainAddress = await _dependencies.MainWalletAddressAsync(token)
                 ?? throw new InvalidOperationException("主钱包不可用：请在设置页导入或选择主钱包");
 
-            await _ledger.ConfirmAsync(taskId, UsdtAmount.ToSun(amount), token);
+            await _ledger.ConfirmAsync(taskId, UsdtAmount.ToSun(amount), token: token);
             BroadcastState();
             var amountSun = UsdtAmount.ToSun(amount);
 
@@ -219,12 +219,12 @@ public sealed class DisbursementEngine : IDisposable
                 BroadcastState();
                 var confirmedAt = await _transfers.WaitConfirmationAsync(node, first,
                     TimeSpan.FromSeconds(options.ConfirmTimeoutSeconds), token);
-                await _ledger.FirstConfirmedAsync(taskId, confirmedAt, token);
+                await _ledger.FirstConfirmedAsync(taskId, confirmedAt, token: token);
 
                 var second = await HopAsync(node, contract, row.MatchedAddress, row.CAddress, amountSun, options, ownKey, token);
-                await _ledger.SecondBroadcastAsync(taskId, second, token);
+                await _ledger.SecondBroadcastAsync(taskId, second, token: token);
                 await _transfers.WaitConfirmationAsync(node, second, TimeSpan.FromSeconds(options.ConfirmTimeoutSeconds), token);
-                await _ledger.CompleteAsync(taskId, token);
+                await _ledger.CompleteAsync(taskId, token: token);
             }
             catch (TimeoutException ex)
             {

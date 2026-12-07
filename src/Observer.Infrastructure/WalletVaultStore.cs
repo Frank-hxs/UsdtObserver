@@ -224,7 +224,12 @@ public sealed partial class WalletVaultStore
         ValidateCatalogId(catalogId); if (id < 0 || reset && id != 0) throw new ArgumentOutOfRangeException(nameof(id));
         using var c = Open(SqliteOpenMode.ReadWrite); using var budget = new QueryBudget(c, token, enforceReadLimit: false);
         var header = ReadHeader(c); CheckVault(session, header); if (id > header.Count) throw new ArgumentOutOfRangeException(nameof(id), "同步进度不能超过已保存的钱包");
-        using var cmd = c.CreateCommand(); cmd.CommandText = "PRAGMA synchronous=FULL"; cmd.ExecuteNonQuery();
+        using var cmd = c.CreateCommand();
+        if (!RelationalConnection.IsMySqlConnection(c))
+        {
+            cmd.CommandText = "PRAGMA synchronous=FULL";
+            cmd.ExecuteNonQuery();
+        }
         using var tx = c.BeginTransaction(); cmd.Transaction = tx;
         cmd.CommandText = "SELECT LastWalletId FROM VaultCatalogSync WHERE Singleton=1 AND CatalogId=$catalog"; cmd.Parameters.AddWithValue("$catalog", catalogId);
         var existing = Convert.ToInt64(cmd.ExecuteScalar() ?? 0, System.Globalization.CultureInfo.InvariantCulture);

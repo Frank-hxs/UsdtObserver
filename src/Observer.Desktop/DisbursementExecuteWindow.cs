@@ -65,19 +65,22 @@ public sealed class DisbursementExecuteWindow : Window
         System.Windows.Automation.AutomationProperties.SetName(_amount, "代付金额");
         panel.Children.Add(_amount);
 
-        var feeLimit = Math.Min(options.FeeLimitSun, preflight?.First.TotalTrx is { } total
+        // fee_limit 按「全额链上费用」的 3 倍设置（而不是扣除已有能量后的净额）：
+        // 预检时能量被租赁覆盖、广播时能量却可能已过期，fee_limit 必须留足用 TRX 补足整个能量的额度。
+        var basis = preflight?.First.GrossTotalTrx ?? preflight?.First.TotalTrx;
+        var feeLimit = Math.Min(options.FeeLimitSun, basis is { } total
             ? Math.Max(1_000_000L, (long)decimal.Round(total * 1_000_000m * 3m, 0))
             : options.FeeLimitSun);
         _fee = new TextBlock
         {
             Foreground = System.Windows.Media.Brushes.LightSteelBlue, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0),
             Text = preflight == null
-                ? $"每笔合约能量费上限 {feeLimit / 1_000_000m:0.######} TRX，带宽费另计。本次未取得平台报价，可扣平台租金为 0 TRX。"
+                ? $"每笔合约费用上限（能量+带宽） {feeLimit / 1_000_000m:0.######} TRX，带宽费另计。本次未取得平台报价，可扣平台租金为 0 TRX。"
                 : $"第一跳若直接付网络费：{preflight.First.Summary}" +
                   (preflight.First.Notice.Length > 0 ? " · " + preflight.First.Notice : "") +
                   $"\n第二跳若直接付网络费：{preflight.Second.Summary}" +
                   (preflight.Second.Notice.Length > 0 ? " · " + preflight.Second.Notice : "") +
-                  $"\n每笔合约能量费上限 {feeLimit / 1_000_000m:0.######} TRX，带宽费另计"
+                  $"\n每笔合约费用上限（能量+带宽） {feeLimit / 1_000_000m:0.######} TRX，带宽费另计"
         };
         panel.Children.Add(_fee);
 

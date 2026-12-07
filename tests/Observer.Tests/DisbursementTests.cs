@@ -18,6 +18,53 @@ public sealed class DisbursementTests : IDisposable
     }
 
     [Fact]
+    public async Task ReceiptWatchesPersistRecordPaymentsAndDelete()
+    {
+        var store = Create();
+        var address = "TKLFedQCDEbSNFaSjNhBsQTBsiVqP1B7kp";
+        var id = await store.AddReceiptWatchAsync(address, "匹配地址", 24);
+        var watch = Assert.Single(await store.ReadReceiptWatchesAsync());
+        Assert.Equal(address, watch.Address);
+        Assert.Equal(24, watch.WatchHours);
+        Assert.True(watch.Active);
+        // 同一交易重复查询不会重复插入。
+        var added = await store.AddReceiptPaymentsAsync(id,
+            [("hash-1", "TXp3R5fdsGxTccU8Vv9YmosHmqLy5snfsp", 110_000, 1_700_000_000_000)]);
+        Assert.Equal(1, added);
+        Assert.Equal(0, await store.AddReceiptPaymentsAsync(id,
+            [("hash-1", "TXp3R5fdsGxTccU8Vv9YmosHmqLy5snfsp", 110_000, 1_700_000_000_000)]));
+        var payment = Assert.Single(await store.ReadReceiptPaymentsAsync(id));
+        Assert.Equal("hash-1", payment.TxHash);
+        Assert.Equal(110_000, payment.AmountSun);
+        Assert.Equal("0.11", payment.AmountText);
+        await store.DeleteReceiptWatchAsync(id);
+        Assert.Empty(await store.ReadReceiptWatchesAsync());
+        Assert.Empty(await store.ReadReceiptPaymentsAsync(id));
+        // 全部删除
+        var again = await store.AddReceiptWatchAsync(address, "", 1);
+        await store.AddReceiptPaymentsAsync(again, [("hash-2", "TM", 1, 1_700_000_000_000)]);
+        await store.DeleteAllReceiptWatchesAsync();
+        Assert.Empty(await store.ReadReceiptWatchesAsync());
+        Assert.Empty(await store.ReadReceiptPaymentsAsync(again));
+    }
+
+    [Fact]
+    public async Task FailureCostsAreRecordedOnTheLedgerRow()
+    {
+        var store = Create();
+        await store.RecordAsync(1, "w", "T1", "T2", 0, 1_000_000, DisbursementAmountMode.Fixed);
+        var row = store.FindByObservation(1)!;
+        await store.ApplyMatchAsync(row.Id, "TMatch", "plain:v/k", 5, 100, DisbursementState.AwaitingConfirmation);
+        await store.ConfirmAsync(row.Id, 1_000_000);
+        await store.FirstBroadcastAsync(row.Id, "hash-1");
+        await store.RecordFailureCostAsync(row.Id, second: false, feeSun: 344_000, netUsage: 345, energyUsage: 10_380);
+        var saved = store.Find(row.Id)!;
+        Assert.Equal(344_000, saved.FirstFeeSun);
+        Assert.Equal(345, saved.FirstNetUsage);
+        Assert.Equal(10_380, saved.FirstEnergyUsage);
+    }
+
+    [Fact]
     public async Task RecordingIsIdempotentPerObservation()
     {
         var store = Create();

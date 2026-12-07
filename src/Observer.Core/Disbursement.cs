@@ -86,7 +86,23 @@ public sealed record DisbursementRow(
     /// <summary>费用补充交易哈希（主钱包 → 匹配地址的 TRX 转账，仅在匹配地址费用不足时发生）。</summary>
     string FeeHash = "",
     /// <summary>第一笔实际广播的金额（sun）。首笔带 0.01 USDT 留存时为「金额 + 0.01」，恢复执行时按此核验回执。</summary>
-    long FirstAmountSun = 0)
+    long FirstAmountSun = 0,
+    /// <summary>本次执行确认使用的付款主钱包地址（钱包变更会让确认失效，这里记录实际付款方）。</summary>
+    string MainAddress = "",
+    /// <summary>两跳的能量方案与租赁订单摘要（租赁/燃烧、份数、租金、激活与补款），供代付记录对账。</summary>
+    string RentNote = "",
+    /// <summary>第一笔链上实付 TRX（fee，sun）。</summary>
+    long FirstFeeSun = 0,
+    /// <summary>第一笔带宽用量（字节）。</summary>
+    long FirstNetUsage = 0,
+    /// <summary>第二笔链上实付 TRX（fee，sun）。</summary>
+    long SecondFeeSun = 0,
+    /// <summary>第二笔带宽用量（字节）。</summary>
+    long SecondNetUsage = 0,
+    /// <summary>第一笔能量用量（能量单位）。</summary>
+    long FirstEnergyUsage = 0,
+    /// <summary>第二笔能量用量（能量单位）。</summary>
+    long SecondEnergyUsage = 0)
 {
     public TaskWalletCheck? LastWalletCheck { get; init; }
     private bool MatchReadFailed => State == DisbursementState.Unmatched && Error.StartsWith("匹配查询未完成", StringComparison.Ordinal);

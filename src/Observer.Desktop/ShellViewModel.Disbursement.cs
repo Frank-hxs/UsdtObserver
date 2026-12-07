@@ -42,10 +42,11 @@ public sealed partial class ShellViewModel
             var transfers = new TronTransferClient(new HttpClient { Timeout = TimeSpan.FromSeconds(20) });
             // 匹配地址的私钥按钱包分片路由读取（先按地址哈希定位分片，未命中再全分片兜底扫描）。
             // 核对本地租赁台账后才能再支出。
-            var rental = new SilentEnergyRental(new ApplicationPaths(AppContext.BaseDirectory));
+            var rental = new CatFeeDisbursementRental(new ApplicationPaths(AppContext.BaseDirectory), CatFeeApi.Live,
+                message => App.LogActivity($"代付任务 #{row.Id} · {message}"));
             service = new DisbursementPaymentService(direct, _mainWalletStore, ledger,
                 token => MySqlPlainWalletStore.ReadPrivateKeyByAddressAcrossShardsAsync(vaultPath, row.MatchedAddress, token), transfers,
-                rental.QuoteAsync, rental.RentAsync, rental.CheckLedgerAsync)
+                rental.QuoteAsync, rental.RentAsync, rental.CheckLedgerAsync, platformActivates: true)
             {
                 ActivityLog = message => App.LogActivity($"代付任务 #{row.Id} · {message}")
             };

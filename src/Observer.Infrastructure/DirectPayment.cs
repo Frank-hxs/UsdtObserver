@@ -62,12 +62,20 @@ public sealed class DirectPayment
 }
 
 public enum DirectPaymentState { AwaitingResult, Submitted, NodeRejected, Confirmed, ExecutionFailed }
+public enum DirectReceiptFilter { All, Received, NotReceived, AwaitingConfirmation }
 
 public sealed record DirectPaymentRecord(long Id, string RequestId, long CreatedUtc, string Owner, string Recipient,
     long AmountSun, long FeeLimitSun, string Hash, DirectPaymentState State, string Detail)
 {
     public string TimeText => DateTimeOffset.FromUnixTimeMilliseconds(CreatedUtc).LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss");
     public string AmountText => UsdtAmount.SunText(AmountSun);
+    public string ReceiptStatusText => State switch
+    {
+        DirectPaymentState.Confirmed => "已收到",
+        DirectPaymentState.ExecutionFailed => "未收到 · 链上失败",
+        DirectPaymentState.NodeRejected => "未收到 · 节点拒绝",
+        _ => "尚未确认到账"
+    };
     public string FeeText => UsdtAmount.SunText(FeeLimitSun);
     public string StatusText => State switch
     {

@@ -23,6 +23,15 @@
     <ApplicationIcon>橘子.ico</ApplicationIcon>
   </PropertyGroup>
 
+  <Target Name="ExcludeNonWindowsSqliteAssets" AfterTargets="ResolvePackageAssets">
+    <ItemGroup>
+      <RuntimeTargetsCopyLocalItems Remove="@(RuntimeTargetsCopyLocalItems)"
+                                    Condition="'%(RuntimeTargetsCopyLocalItems.NuGetPackageId)' == 'SQLite'
+                                               And '%(RuntimeTargetsCopyLocalItems.AssetType)' == 'native'
+                                               And !$([System.String]::Copy('%(RuntimeTargetsCopyLocalItems.RuntimeIdentifier)').StartsWith('win'))" />
+    </ItemGroup>
+  </Target>
+
   <Import Project="..\..\tools\WalletWorkerContent.targets" />
   <PropertyGroup Condition="'$(Configuration)' == 'Debug' Or '$(Configuration)' == 'Release' Or '$(Configuration)' == 'DirectDesktop'">
     <VersionPrefix>0.21.3</VersionPrefix>
@@ -34,7 +43,7 @@
     <Compile Remove="DisbursementConfirmWindow.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(Configuration)' == 'Monitoring'">
-    <Compile Remove="DisbursementViewModel.cs;DisbursementView.xaml.cs;DisbursementObservationLog.cs;DisbursementSettingsWindow.cs;DisbursementExecuteWindow.cs;ShellViewModel.Disbursement.cs;Tron4u\SilentEnergyRental.cs" />
+    <Compile Remove="DisbursementViewModel.cs;DisbursementView.xaml.cs;DisbursementObservationLog.cs;DisbursementSettingsWindow.cs;DisbursementExecuteWindow.cs;ShellViewModel.Disbursement.cs;CatFee\CatFeeDisbursementRental.cs" />
     <Page Remove="DisbursementView.xaml" />
   </ItemGroup>
   <ItemGroup Condition="'$(Configuration)' != 'Monitoring'">

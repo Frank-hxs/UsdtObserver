@@ -36,6 +36,8 @@ internal static class Program
                 await StatusAsync(configuration);
                 return 0;
             }
+            if (args is ["import-local", var appDirectory, var sqliteDirectory, var mode])
+                return await LocalSqliteImport.RunAsync(appDirectory, sqliteDirectory, mode);
             await using var admin = await OpenAdminAsync(args[1]);
             switch (args[0])
             {

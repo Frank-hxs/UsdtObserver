@@ -4,13 +4,15 @@ namespace Observer.Desktop;
 public partial class MainWindow : Window
 {
     private readonly ShellViewModel _vm;
-    private readonly Tron4uCredential _tron4uCredential;
     private bool _shutdownComplete;
     private bool _shuttingDown;
     public MainWindow(ShellViewModel vm)
     {
-        _tron4uCredential = new(vm.WalletTransfers.RentalPaths.ConfigurationDirectory);
         InitializeComponent(); DataContext = _vm = vm;
+        var settings = new CatFeeSettingsPanel(vm.WalletTransfers.RentalPaths.ConfigurationDirectory, CatFeeApi.Live);
+        settings.AccountSaved += () => _ = vm.MainWallets.ReloadCatFeeAccountAsync();
+        settings.SavedAccountVerified += vm.MainWallets.ShowValidatedCatFeeBalance;
+        CatFeeSettingsHost.Child = settings;
         Closing += async (_, e) =>
         {
             if (_shutdownComplete) return;
@@ -36,59 +38,4 @@ public partial class MainWindow : Window
         };
     }
 
-    private void Tron4uSettingsVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
-    {
-        if ((bool)e.NewValue)
-            RefreshTron4uKeyStatus();
-        else
-        {
-            Tron4uKeyInput.Clear();
-            Tron4uKeyFeedback.Visibility = Visibility.Collapsed;
-        }
-    }
-
-    private void RefreshTron4uKeyStatus() =>
-        Tron4uKeyStatus.Text = _tron4uCredential.Saved ? "已保存 · 可输入新密钥更换" : "尚未配置";
-
-    private void ReviewRentalOrdersClick(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            var owner = OwnAddressLookup.Normalize(RentalReviewAddress.Text);
-            var journal = new RentalJournal(_vm.WalletTransfers.RentalPaths.MonitoringDatabasePath, owner);
-            var review = new RentalOrderReview(owner, Tron4uApi.Live, _tron4uCredential, journal);
-            new EnergyRentalWindow(review, CancellationToken.None) { Owner = this }.ShowDialog();
-        }
-        catch (FormatException)
-        {
-            Tron4uKeyFeedback.Text = "请填写此次租赁的完整 TRON 能量接收地址。";
-            Tron4uKeyFeedback.Visibility = Visibility.Visible;
-            RentalReviewAddress.Focus();
-        }
-    }
-
-    private void Tron4uPasswordChanged(object sender, RoutedEventArgs e)
-    {
-        using var input = Tron4uKeyInput.SecurePassword;
-        SaveTron4uKey.IsEnabled = input.Length > 0;
-        Tron4uKeyFeedback.Visibility = Visibility.Collapsed;
-    }
-
-    private void SaveTron4uKeyClick(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            _tron4uCredential.Save(Tron4uKeyInput.Password);
-            Tron4uKeyInput.Clear();
-            RefreshTron4uKeyStatus();
-            Tron4uKeyFeedback.Text = "密钥已保存，普通转账立即生效。";
-        }
-        catch (RentalIssue error) { Tron4uKeyFeedback.Text = error.Message; }
-        catch (Exception error)
-        {
-            App.Log(error);
-            Tron4uKeyFeedback.Text = "密钥保存失败，请检查当前 Windows 用户对程序 config 目录的写入权限。";
-        }
-        Tron4uKeyFeedback.Visibility = Visibility.Visible;
-    }
 }

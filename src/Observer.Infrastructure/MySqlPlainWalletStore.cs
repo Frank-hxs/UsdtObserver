@@ -240,7 +240,8 @@ public sealed class MySqlPlainWalletStore
                 .ReadPrivateKeyByAddressAsync(address, token).ConfigureAwait(false);
             if (key != null) return key;
         }
-        return null;
+        // 分片零保留旧记录：分片启用前生成的钱包密钥保存在基础钱包库，最后再查一次。
+        return await new MySqlPlainWalletStore(baseVaultPath).ReadPrivateKeyByAddressAsync(address, token).ConfigureAwait(false);
     }
 
     public Task<long> ReadCatalogSyncAsync(string catalogId, CancellationToken token = default)

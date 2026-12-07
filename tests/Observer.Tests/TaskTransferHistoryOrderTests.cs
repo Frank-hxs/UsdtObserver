@@ -65,7 +65,7 @@ public sealed class TaskTransferHistoryOrderTests
             cmd.CommandText = "INSERT INTO TaskWalletChecks(TaskId,Address,FirstUtc,LastUtc) VALUES(1,'payer',1,2)";
             cmd.ExecuteNonQuery();
         }
-        var sql = TaskTransferHistoryQuery.PageSql(audit, audit);
+        var sql = TaskTransferHistoryQuery.PageSql(audit, false, audit);
         cmd.Parameters.AddWithValue("$beforeTime", long.MaxValue);
         cmd.Parameters.AddWithValue("$beforeId", long.MaxValue);
         cmd.Parameters.AddWithValue("$take", 3);
@@ -84,7 +84,7 @@ public sealed class TaskTransferHistoryOrderTests
             while (reader.Read())
             {
                 rows.Add((reader.GetInt64(0), reader.GetInt64(4)));
-                if (audit && reader.GetInt64(0) == 1) Assert.Equal("payer", TaskWalletAudit.Read(reader, 12)?.Address);
+                if (audit && reader.GetInt64(0) == 1) Assert.Equal("payer", TaskWalletAudit.Read(reader, 21)?.Address);
             }
             return rows;
         }
@@ -93,5 +93,45 @@ public sealed class TaskTransferHistoryOrderTests
         cmd.Parameters["$beforeTime"].Value = first[^1].Time;
         cmd.Parameters["$beforeId"].Value = first[^1].Id;
         Assert.Equal((2L, 200L), Assert.Single(Page()));
+    }
+
+    [Fact]
+    public void StateFilterKeepsOnlyTheSelectedGroup()
+    {
+        using var db = new SqliteConnection("Data Source=:memory:");
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            CREATE TABLE Disbursements(Id INTEGER PRIMARY KEY,State INTEGER,CAddress TEXT,AmountSun INTEGER,UpdatedUtc INTEGER,
+                CreatedUtc INTEGER,Error TEXT,FirstHash TEXT,SecondHash TEXT,FirstBroadcastUtc INTEGER,FirstConfirmedUtc INTEGER,SecondBroadcastUtc INTEGER);
+            """;
+        cmd.ExecuteNonQuery();
+        cmd.CommandText = """
+            INSERT INTO Disbursements(Id,State,CAddress,AmountSun,UpdatedUtc,CreatedUtc,Error,FirstHash,SecondHash,FirstBroadcastUtc,FirstConfirmedUtc,SecondBroadcastUtc)
+            VALUES (1,$done,'a',1,100,0,'','','',0,0,0),(2,$failed,'b',1,90,0,'','','',0,0,0),
+                   (3,$first,'c',1,80,0,'','','',0,0,0),(4,$manual,'d',1,70,0,'','','',0,0,0);
+            """;
+        cmd.Parameters.AddWithValue("$done", (int)DisbursementState.Completed);
+        cmd.Parameters.AddWithValue("$failed", (int)DisbursementState.Failed);
+        cmd.Parameters.AddWithValue("$first", (int)DisbursementState.FirstPending);
+        cmd.Parameters.AddWithValue("$manual", (int)DisbursementState.ManualReview);
+        cmd.ExecuteNonQuery();
+        List<long> Read(long? _, int take, IReadOnlyList<DisbursementState>? states)
+        {
+            using var read = db.CreateCommand();
+            read.CommandText = TaskTransferHistoryQuery.PageSql(false, false, false, states);
+            read.Parameters.AddWithValue("$beforeTime", long.MaxValue);
+            read.Parameters.AddWithValue("$beforeId", long.MaxValue);
+            read.Parameters.AddWithValue("$take", take);
+            using var reader = read.ExecuteReader();
+            var ids = new List<long>();
+            while (reader.Read()) ids.Add(reader.GetInt64(0));
+            return ids;
+        }
+        Assert.Equal([1L, 2L, 3L, 4L], Read(null, 10, null));
+        Assert.Equal([1L], Read(null, 10, [DisbursementState.Completed]));
+        Assert.Equal([2L], Read(null, 10, [DisbursementState.Failed, DisbursementState.InsufficientFunds]));
+        Assert.Equal([3L], Read(null, 10, [DisbursementState.Paying, DisbursementState.FirstPending, DisbursementState.SecondPending]));
+        Assert.Equal([4L], Read(null, 10, [DisbursementState.ManualReview]));
     }
 }

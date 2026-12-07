@@ -26,6 +26,37 @@ internal static partial class Program
         try
         {
             var generation = vm.WalletGeneration;
+            if (!StorageRegistry.IsMySql(generation.DatabasePath))
+            {
+                Check(!generation.CanStart && !generation.CanBackup && generation.Status.Contains("MySQL", StringComparison.Ordinal),
+                    "wallet-panel-requires-a-mysql-profile");
+                await generation.StartWithPasswordAsync(password);
+                Check(!generation.IsBusy && !File.Exists(generation.DatabasePath),
+                    "wallet-start-without-mysql-does-not-create-a-vault");
+
+                await using var process = new WalletGenerationProcess(Path.Combine(AppContext.BaseDirectory, "wallet-worker"),
+                    generation.DatabasePath, vm.WalletCatalog.DatabasePath, database);
+                try { await process.StartAsync(password).WaitAsync(TimeSpan.FromSeconds(25)); }
+                catch (InvalidOperationException) { }
+                Check(process.Snapshot is { State: WalletGenerationState.Faulted, Error: "MySqlConfigurationUnavailable" },
+                    "wallet-worker-rejects-a-missing-mysql-profile");
+                Check(!File.Exists(generation.DatabasePath) && !File.Exists(vm.WalletCatalog.DatabasePath),
+                    "wallet-worker-does-not-create-local-wallet-files");
+
+                vm.StartCommand.Execute(null);
+                await WaitWalletAsync(() => !vm.TaskBusy && vm.RunState == "自动运行中" && store.Position("fixture").Height >= 101);
+                startedMonitor = true;
+                Check(store.AutoStart, "wallet-configuration-hold-leaves-monitor-running");
+
+                vm.SelectedTab = ShellTabs.WalletGeneration;
+                window.UpdateLayout();
+                var unavailablePanel = FindChild<WalletGenerationPanel>(window)
+                    ?? throw new InvalidDataException("Missing wallet generation panel.");
+                SavePreview(unavailablePanel);
+                WriteResult(true, null);
+                return;
+            }
+
             Check(!generation.HasVault && !generation.IsBusy && generation.CanStart && !generation.CanBackup,
                 "startup-does-not-create-or-unlock-wallet-vault");
             Check(!File.Exists(vm.WalletCatalog.DatabasePath), "startup-does-not-initialize-public-catalog");
@@ -104,11 +135,7 @@ internal static partial class Program
             await vm.WalletCatalog.CheckAsync();
             Check(CatalogCheckSucceeded(vm.WalletCatalog.Status), "public-catalog-can-be-checked-after-generated-wallets-are-saved");
 
-            panel.BringIntoView(); window.UpdateLayout();
-            var bitmap = RenderCatalogCard(panel, vm, Math.Max(400, (int)Math.Ceiling(panel.ActualWidth)));
-            var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap));
-            using (var output = File.Create(previewPath)) encoder.Save(output);
-            Check(CatalogPreviewHasContent(bitmap), "wallet-generation-card-renders-visible-public-status");
+            SavePreview(panel);
 
             // Closing must cancel an actually running child, rather than just closing the window.
             await generation.StartWithPasswordAsync(password).WaitAsync(TimeSpan.FromSeconds(30));
@@ -144,6 +171,15 @@ internal static partial class Program
             if (!condition) throw new InvalidDataException(name);
             checks.Add(name);
         }
+        void SavePreview(WalletGenerationPanel panel)
+        {
+            panel.BringIntoView(); window.UpdateLayout();
+            var bitmap = RenderCatalogCard(panel, vm, Math.Max(400, (int)Math.Ceiling(panel.ActualWidth)));
+            var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using (var output = File.Create(previewPath)) encoder.Save(output);
+            Check(CatalogPreviewHasContent(bitmap), "wallet-generation-card-renders-visible-public-status");
+        }
+
         void WriteResult(bool passed, string? error) => File.WriteAllText(resultPath,
             JsonSerializer.Serialize(new { Passed = passed, Checks = checks, Preview = previewPath, Error = error }, new JsonSerializerOptions { WriteIndented = true }));
 

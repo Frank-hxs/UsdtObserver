@@ -36,12 +36,17 @@
                 <StackPanel Grid.Column="2"><Label Content="能量费上限（TRX）" Target="{Binding ElementName=Fee}" Foreground="#BDCCDD" Padding="0,0,0,4"/>
                     <TextBox x:Name="Fee" Text="30" MaxLength="20" AutomationProperties.Name="能量费上限" TextChanged="InputsChanged"/></StackPanel>
             </Grid>
+            <CheckBox x:Name="RecipientVerified" Content="我已核对完整收款地址和金额" Foreground="#DCE9F8"
+                      Margin="0,12,0,0" Click="OnRecipientVerified"/>
         </StackPanel>
         <TextBlock x:Name="Policy" Visibility="Collapsed" FontSize="12" Foreground="#BDCCDD" TextWrapping="Wrap" Margin="0,6,0,0"/>
         <Border Padding="12,9" CornerRadius="6" Margin="0,12,0,0" Background="#172538" BorderThickness="1" BorderBrush="#34465F">
             <Grid>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
                 <TextBlock Text="预计网络费" FontWeight="SemiBold"/>
                 <TextBlock Grid.Column="1" x:Name="TotalCost" Text="待估算" HorizontalAlignment="Right" FontWeight="SemiBold" Foreground="#8AE6CD"/>
                 <TextBlock Grid.Row="1" Text="能量费" Margin="0,6,0,0" Foreground="#BDCCDD"/>
@@ -50,8 +55,10 @@
                 <TextBlock Grid.Row="2" Grid.Column="1" x:Name="BandwidthCost" Text="—" Margin="8,4,0,0" TextAlignment="Right" TextWrapping="Wrap"/>
                 <TextBlock Grid.Row="3" Grid.ColumnSpan="2" x:Name="FeeStatus" Margin="0,7,0,0" FontSize="12" Foreground="#B7C8D8"
                            TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" Text="填写收款地址和金额后自动估算。"/>
-                <Button Grid.Row="4" Grid.ColumnSpan="2" x:Name="Rental" Content="租赁能量 · TRON4U" HorizontalAlignment="Left"
-                        Background="#274552" Foreground="#B5F3E4" Margin="0,8,0,0" IsEnabled="False" Click="RentalClick"/>
+                <TextBlock Grid.Row="4" Grid.ColumnSpan="2" x:Name="Balances" Margin="0,7,0,0" Foreground="#BDCCDD" TextWrapping="Wrap"/>
+                <TextBlock Grid.Row="5" Grid.ColumnSpan="2" x:Name="RentalCost" Margin="0,7,0,0" Foreground="#B5F3E4" TextWrapping="Wrap"/>
+                <Button Grid.Row="6" Grid.ColumnSpan="2" x:Name="Requote" Content="重新估算" HorizontalAlignment="Left"
+                        Background="#274552" Foreground="#B5F3E4" Margin="0,8,0,0" Click="RequoteClick"/>
             </Grid>
         </Border>
         <StackPanel x:Name="Receipt" Visibility="Collapsed" Margin="0,12,0,0">

@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Windows.Input;
 using System.Windows.Threading;
+using Observer.Core;
+using Observer.Infrastructure;
 
 namespace Observer.Desktop;
 
@@ -8,7 +10,16 @@ public sealed partial class MainWalletViewModel
 {
     private readonly DispatcherTimer _balanceTimer = new() { Interval = TimeSpan.FromSeconds(30) };
     private static readonly TimeSpan VerifyInterval = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan PlatformRefreshInterval = TimeSpan.FromMinutes(1);
+    private readonly CatFeeCredential _platformCredential = new(new ApplicationPaths(AppContext.BaseDirectory).ConfigurationDirectory);
+    private readonly CancellationTokenSource _platformStop = new();
     private DateTimeOffset _nextCheck, _resumeAfter;
+    private DateTimeOffset _nextPlatform;
+    private CatFeeAccountBalance? _platformBalance;
+    private string _platformStatus = "待读取";
+    private string _platformIssue = "";
+    private int _platformGeneration;
+    private Task _platformWork = Task.CompletedTask;
     private MainWalletRow? _trackedWallet;
     private IReadOnlyList<MainWalletRow> _reading = [];
     private bool _autoVerify;
@@ -38,12 +49,17 @@ public sealed partial class MainWalletViewModel
         }
     }
     public bool HeaderVerified => HeaderState == "已核实";
+    public string HeaderPlatform => _platformBalance is { } balance
+        ? $"CatFee · {UsdtAmount.SunText(balance.TrxSun)} TRX" +
+          (balance.UsdtSun is { } usdt ? $" · {UsdtAmount.SunText(usdt)} USDT" : " · USDT 未返回")
+        : "CatFee · " + _platformStatus;
+    private string PlatformDetail => _platformIssue.Length == 0 ? HeaderPlatform : $"{HeaderPlatform}\n{_platformIssue}";
     public string HeaderAmounts => _trackedWallet is not { } row ? "打开主钱包" :
         $"{row.UsdtBalance} USDT  ·  {row.TrxBalance} TRX" +
         (row.BalanceStatus == "已取得余额" ? $"  ·  {row.BalanceTime[^8..]}" : "");
     public string HeaderDetail => _trackedWallet is { } row
-        ? $"{row.Address}\n{row.BalanceDetail}\n点击打开主钱包"
-        : $"{HeaderState}　点击打开主钱包";
+        ? $"{row.Address}\n{row.BalanceDetail}\n{PlatformDetail}\n点击打开主钱包"
+        : $"{HeaderState}\n{PlatformDetail}\n点击打开主钱包";
 
     internal MainWalletRow? ObserveBalanceForDisplay(string address)
     {
@@ -73,12 +89,74 @@ public sealed partial class MainWalletViewModel
     private void NotifyHeader()
     {
         Notify(nameof(HeaderWallet)); Notify(nameof(HeaderState)); Notify(nameof(HeaderVerified)); Notify(nameof(HeaderAmounts));
-        Notify(nameof(HeaderDetail)); Notify(nameof(CanVerifyCurrent)); Notify(nameof(CanQueryBalance)); Notify(nameof(CanVerifySelected));
+        Notify(nameof(HeaderDetail)); Notify(nameof(HeaderPlatform)); Notify(nameof(CanVerifyCurrent)); Notify(nameof(CanQueryBalance)); Notify(nameof(CanVerifySelected));
     }
     private void BalanceTick(object? sender, EventArgs e)
     {
         if (!_shutdownRequested && DateTimeOffset.UtcNow >= _nextPreferenceRead) _ = RefreshOutgoingPreferenceAsync();
+        if (!_shutdownRequested && DateTimeOffset.UtcNow >= _nextPlatform) _ = RefreshPlatformAsync();
         NotifyHeader(); CheckWhenDue();
+    }
+
+    internal void ShowValidatedCatFeeBalance(CatFeeAccountBalance balance)
+    {
+        if (_shutdownRequested) return;
+        ++_platformGeneration;
+        _nextPlatform = DateTimeOffset.UtcNow + PlatformRefreshInterval;
+        SetPlatformDisplay(balance, "", "");
+    }
+
+    internal async Task ReloadCatFeeAccountAsync()
+    {
+        if (_shutdownRequested) return;
+        var generation = ++_platformGeneration;
+        SetPlatformDisplay(null, "待读取", "");
+        await _platformWork;
+        if (!_shutdownRequested && generation == _platformGeneration)
+            await RefreshPlatformAsync();
+    }
+
+    private Task RefreshPlatformAsync()
+    {
+        if (_shutdownRequested || !_platformWork.IsCompleted) return _platformWork;
+        _nextPlatform = DateTimeOffset.UtcNow + PlatformRefreshInterval;
+        return _platformWork = ReadPlatformAsync(_platformGeneration, _platformStop.Token);
+    }
+
+    private async Task ReadPlatformAsync(int generation, CancellationToken token)
+    {
+        CatFeeAccountBalance? balance;
+        try
+        {
+            balance = await Task.Run<CatFeeAccountBalance?>(async () =>
+            {
+                if (!_platformCredential.Saved) return null;
+                return await CatFeeApi.Live.ReadAccountBalanceAsync(_platformCredential.ReadSaved(), token).ConfigureAwait(false);
+            }, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+        catch (Exception error)
+        {
+            var detail = error switch
+            {
+                RentalIssue or CatFeeRejected => error.Message,
+                OperationCanceledException => "CatFee 账户查询超时。",
+                _ => "请检查平台连接或程序目录下的 CatFee 配置。"
+            };
+            if (!_shutdownRequested && generation == _platformGeneration) SetPlatformDisplay(null, "查询失败", detail);
+            return;
+        }
+        if (!_shutdownRequested && generation == _platformGeneration)
+            SetPlatformDisplay(balance, balance == null ? "未配置平台密钥" : "", "");
+    }
+
+    private void SetPlatformDisplay(CatFeeAccountBalance? balance, string status, string detail)
+    {
+        _platformBalance = balance;
+        _platformStatus = status;
+        _platformIssue = detail;
+        Notify(nameof(HeaderPlatform));
+        Notify(nameof(HeaderDetail));
     }
     private void CheckWhenDue()
     {

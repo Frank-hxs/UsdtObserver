@@ -1,22 +1,31 @@
 <Project>
   <PropertyGroup>
     <WalletWorkerSourceDir>$(MSBuildThisFileDirectory)..\src\Observer.WalletWorker\bin\$(Configuration)\net9.0-windows\</WalletWorkerSourceDir>
+    <WalletWorkerExcludedFiles>$(WalletWorkerSourceDir)**\*.pdb;$(WalletWorkerSourceDir)**\e_sqlite3.*;$(WalletWorkerSourceDir)**\libe_sqlite3.*</WalletWorkerExcludedFiles>
   </PropertyGroup>
   <Target Name="CopyWalletWorkerToOutput" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true'">
     <Error Condition="!Exists('$(WalletWorkerSourceDir)Observer.WalletWorker.dll')" Text="钱包后台组件尚未构建，请先构建 Observer.WalletWorker。" />
     <ItemGroup>
-      <WalletWorkerOutputFiles Include="$(WalletWorkerSourceDir)**\*" Exclude="$(WalletWorkerSourceDir)**\*.pdb" />
+      <WalletWorkerOutputFiles Include="$(WalletWorkerSourceDir)**\*" Exclude="$(WalletWorkerExcludedFiles)" />
     </ItemGroup>
     <Copy SourceFiles="@(WalletWorkerOutputFiles)"
           DestinationFiles="@(WalletWorkerOutputFiles->'$(TargetDir)wallet-worker\%(RecursiveDir)%(Filename)%(Extension)')"
           SkipUnchangedFiles="true" />
+    <ItemGroup Condition="'$(TargetDir)' != ''">
+      <WalletWorkerOutputSqliteAssets Include="$(TargetDir)wallet-worker\runtimes\**\e_sqlite3.*;$(TargetDir)wallet-worker\runtimes\**\libe_sqlite3.*;$(TargetDir)wallet-worker\e_sqlite3.dll" />
+    </ItemGroup>
+    <Delete Files="@(WalletWorkerOutputSqliteAssets)" TreatErrorsAsWarnings="true" />
   </Target>
   <Target Name="CopyWalletWorkerToPublish" AfterTargets="Publish">
     <ItemGroup>
-      <WalletWorkerPublishFiles Include="$(WalletWorkerSourceDir)**\*" Exclude="$(WalletWorkerSourceDir)**\*.pdb" />
+      <WalletWorkerPublishFiles Include="$(WalletWorkerSourceDir)**\*" Exclude="$(WalletWorkerExcludedFiles)" />
     </ItemGroup>
     <Copy SourceFiles="@(WalletWorkerPublishFiles)"
           DestinationFiles="@(WalletWorkerPublishFiles->'$(PublishDir)wallet-worker\%(RecursiveDir)%(Filename)%(Extension)')"
           SkipUnchangedFiles="true" />
+    <ItemGroup Condition="'$(PublishDir)' != ''">
+      <WalletWorkerPublishSqliteAssets Include="$(PublishDir)wallet-worker\runtimes\**\e_sqlite3.*;$(PublishDir)wallet-worker\runtimes\**\libe_sqlite3.*;$(PublishDir)wallet-worker\e_sqlite3.dll" />
+    </ItemGroup>
+    <Delete Files="@(WalletWorkerPublishSqliteAssets)" TreatErrorsAsWarnings="true" />
   </Target>
 </Project>

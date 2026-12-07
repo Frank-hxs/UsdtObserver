@@ -29,15 +29,20 @@ public sealed partial class DirectPaymentService
     public async Task<DirectPaymentFees> EstimateFeesAsync(DirectPayment payment, CancellationToken token)
     {
         var node = await GetNodeAsync(token).ConfigureAwait(false);
+        return await EstimateFeesAsync(node, payment, token).ConfigureAwait(false);
+    }
+
+    private async Task<DirectPaymentFees> EstimateFeesAsync(NodeConnection node, DirectPayment payment, CancellationToken token, bool fresh = false)
+    {
         var parameter = Convert.ToHexStringLower(DirectPaymentTransaction.CallData(payment).AsSpan(4));
         var simulation = ReadFeeDataAsync(node, "wallet/triggerconstantcontract", new
         {
             owner_address = TronAddress.ToHex(payment.Owner), contract_address = TronAddress.ToHex(MainWalletAsset.TronUsdt),
             function_selector = "transfer(address,uint256)", parameter, visible = false
-        }, TimeSpan.FromSeconds(5), token);
+        }, TimeSpan.FromSeconds(5), token, fresh);
         var prices = ReadFeeDataAsync(node, "wallet/getchainparameters", new { }, TimeSpan.FromMinutes(5), token);
         var resources = ReadFeeDataAsync(node, "wallet/getaccountresource",
-            new { address = TronAddress.ToHex(payment.Owner), visible = false }, TimeSpan.FromSeconds(5), token);
+            new { address = TronAddress.ToHex(payment.Owner), visible = false }, TimeSpan.FromSeconds(5), token, fresh);
         await Task.WhenAll(simulation, prices, resources).ConfigureAwait(false);
         var contract = await simulation.ConfigureAwait(false);
         var chain = await prices.ConfigureAwait(false);
@@ -45,7 +50,7 @@ public sealed partial class DirectPaymentService
         return CalculateFees(payment, contract.Data, chain.Data, wallet.Data, contract.Notice, chain.Notice, wallet.Notice);
     }
 
-    private async Task<FeeRead> ReadFeeDataAsync(NodeConnection node, string route, object payload, TimeSpan cacheFor, CancellationToken token)
+    private async Task<FeeRead> ReadFeeDataAsync(NodeConnection node, string route, object payload, TimeSpan cacheFor, CancellationToken token, bool fresh = false)
     {
         try
         {
@@ -54,7 +59,7 @@ public sealed partial class DirectPaymentService
             using var request = Request(node, route, payload);
             var result = _reads == null ? await ReadUncachedFeesAsync(request, timeout.Token).ConfigureAwait(false)
                 : await _reads.SendAsync(request, timeout.Token, cacheFor, node.RequestsPerSecond,
-                    dailyWarningBudget: node.EffectiveDailyWarningBudget).ConfigureAwait(false);
+                    forceFresh: fresh, dailyWarningBudget: node.EffectiveDailyWarningBudget).ConfigureAwait(false);
             return new(result);
         }
         catch (OperationCanceledException e) when (!token.IsCancellationRequested)
@@ -189,7 +194,7 @@ public sealed partial class DirectPaymentService
         }
         if (simulation.TryGetProperty("constant_result", out var outputs) && outputs.ValueKind == JsonValueKind.Array &&
             outputs.EnumerateArray().Any(item => item.ValueKind == JsonValueKind.String && item.GetString() == new string('0', 64)))
-            return (null, "USDT 合约模拟返回 false（constant_result）：转账会被合约拒绝，收款地址可能被冻结或列入黑名单", true);
+            return (null, "USDT 合约模拟返回 false（constant_result），该返回值未说明失败原因", true);
         // 模拟标记为成功但未给出有效能量值：不是否决，但费用无法核实。
         if (!simulation.TryGetProperty("energy_used", out _))
             return (null, "节点未返回能量值，费用待核实", false);

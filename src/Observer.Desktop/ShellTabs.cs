@@ -16,4 +16,5 @@ public static class ShellTabs
     public const int MainWallets = 10;
     public const int WalletTransfers = 11;
     public const int WalletGeneration = 12;
+    public const int ReceiptWatch = 13;
 }

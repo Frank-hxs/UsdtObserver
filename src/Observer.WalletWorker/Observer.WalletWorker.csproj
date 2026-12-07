@@ -10,4 +10,11 @@
     <ProjectReference Include="..\Observer.Infrastructure\Observer.Infrastructure.csproj" />
     <ProjectReference Include="..\Observer.Core\Observer.Core.csproj" />
   </ItemGroup>
+
+  <Target Name="ExcludeWalletWorkerSqliteNativeAssets" AfterTargets="ResolvePackageAssets">
+    <ItemGroup>
+      <NativeCopyLocalItems Remove="@(NativeCopyLocalItems)" Condition="'%(NativeCopyLocalItems.NuGetPackageId)' == 'SQLite'" />
+      <RuntimeTargetsCopyLocalItems Remove="@(RuntimeTargetsCopyLocalItems)" Condition="'%(RuntimeTargetsCopyLocalItems.NuGetPackageId)' == 'SQLite'" />
+    </ItemGroup>
+  </Target>
 </Project>

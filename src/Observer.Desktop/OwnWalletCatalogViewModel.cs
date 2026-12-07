@@ -15,6 +15,7 @@ public sealed class OwnWalletCatalogViewModel : BindableModel
     private readonly OwnWalletCatalogStore _store;
     private readonly MySqlWalletShardSet? _shards;
     private readonly OwnAddressLookup _lookup;
+    private readonly Func<string, CancellationToken, Task<byte[]?>>? _keyLookup;
 #if !MONITORING_EDITION
     private OwnWalletSuffixMatcher? _matcher;
 #endif
@@ -29,9 +30,10 @@ public sealed class OwnWalletCatalogViewModel : BindableModel
     private CancellationTokenSource? _initializationCancellation;
     private Task _connectionCheck = Task.CompletedTask;
 
-    public OwnWalletCatalogViewModel(OwnWalletCatalogStore store)
+    public OwnWalletCatalogViewModel(OwnWalletCatalogStore store, Func<string, CancellationToken, Task<byte[]?>>? keyLookup = null)
     {
         _store = store;
+        _keyLookup = keyLookup;
         if (WalletShardRegistry.TryGetByCatalog(store.DatabasePath, out var registration) && registration.Options.WalletPrivateKeysPlaintext)
             _shards = new MySqlWalletShardSet(registration.VaultPath);
         _lookup = new(store, registration);
@@ -124,15 +126,14 @@ public sealed class OwnWalletCatalogViewModel : BindableModel
             search.Token.ThrowIfCancellationRequested();
             if (_search != search) return;
             SearchResult = message;
-            if (shard is not int index) return;
-            if (_shards == null)
-            {
-                SearchResult = message + " · 钱包库已加密";
-                return;
-            }
-
+            // 任何命中的地址都读取并显示私钥：优先用注入的跨分片/基础钱包读取，其次用所在分片。
+            if (!message.StartsWith("已找到", StringComparison.Ordinal)) return;
             found = message;
-            key = await _shards.Shards[index].Wallet.ReadPrivateKeyByAddressAsync(address, search.Token);
+            key = _keyLookup != null
+                ? await _keyLookup(address, search.Token)
+                : shard is int index && _shards != null
+                    ? await _shards.Shards[index].Wallet.ReadPrivateKeyByAddressAsync(address, search.Token)
+                    : null;
             search.Token.ThrowIfCancellationRequested();
             if (_search != search) return;
             if (key == null) SearchResult = message + " · 钱包库未找到与此地址相符的私钥";

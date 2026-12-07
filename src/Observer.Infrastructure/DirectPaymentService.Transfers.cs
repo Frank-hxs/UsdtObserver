@@ -68,10 +68,11 @@ public sealed partial class DirectPaymentService
 
     /// <summary>
     /// 读取并核验一笔 USDT 转账在 solidified 节点的回执。
-    /// 返回 (已确认高度, 链上失败原因)：确认 → (高度, null)；回执显示执行失败 → (null, 原因)；尚未固化或未证实 → (null, null)。
+    /// 返回 (已确认高度, 链上失败原因, 实付 sun, 带宽字节)：确认 → (高度, null, 费用, 带宽)；
+    /// 回执显示执行失败 → (null, 原因, 费用, 带宽)；尚未固化或未证实 → (null, null, 0, 0)。
     /// 节点瞬时故障按「尚未固化」处理，不中断执行。
     /// </summary>
-    internal async Task<(long? Height, string? Failure)> ReadUsdtReceiptAsync(NodeConnection node, string hash,
+    internal async Task<(long? Height, string? Failure, long FeeSun, long NetUsage, long EnergySun)> ReadUsdtReceiptAsync(NodeConnection node, string hash,
         string owner, string recipient, long amountSun, CancellationToken token)
     {
         JsonElement receipt;
@@ -82,14 +83,17 @@ public sealed partial class DirectPaymentService
                 await _reads.SendAsync(request, token, TimeSpan.FromSeconds(3), node.RequestsPerSecond,
                     dailyWarningBudget: node.EffectiveDailyWarningBudget).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return (null, null); }
-        catch (Exception ex) when (ex is IOException or HttpRequestException or InvalidDataException or System.Text.Json.JsonException) { return (null, null); }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return (null, null, 0, 0, 0); }
+        catch (Exception ex) when (ex is IOException or HttpRequestException or InvalidDataException or System.Text.Json.JsonException) { return (null, null, 0, 0, 0); }
         var record = new DirectPaymentRecord(0, Guid.Empty.ToString("N"), 0, owner, recipient, amountSun, 0, hash, DirectPaymentState.AwaitingResult, "");
         var (state, message) = InterpretReceipt(receipt, record);
         if (state is DirectPaymentState.Confirmed or DirectPaymentState.ExecutionFailed)
             LogPaymentState(hash, state.Value, message);
-        if (state == DirectPaymentState.Confirmed) return (ReadBlock(receipt), null);
-        return state == DirectPaymentState.ExecutionFailed ? (null, message) : (null, null);
+        var fee = NonNegative(receipt, "fee");
+        var net = receipt.TryGetProperty("receipt", out var receiptBody) ? NonNegative(receiptBody, "net_usage") : null;
+        var energy = receipt.TryGetProperty("receipt", out var receiptEnergy) ? NonNegative(receiptEnergy, "energy_usage_total") : null;
+        if (state == DirectPaymentState.Confirmed) return (ReadBlock(receipt), null, fee ?? 0, net ?? 0, energy ?? 0);
+        return state == DirectPaymentState.ExecutionFailed ? (null, message, fee ?? 0, net ?? 0, energy ?? 0) : (null, null, 0, 0, 0);
     }
 
     private static string ReceiptResult(JsonElement root)

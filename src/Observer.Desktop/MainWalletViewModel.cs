@@ -110,7 +110,8 @@ public sealed partial class MainWalletViewModel : BindableModel
         await RefreshAsync();
         if (_shutdownRequested) return;
         _autoVerify = true;
-        if (_store != null && _chainStore != null) _balanceTimer.Start();
+        _balanceTimer.Start();
+        _ = RefreshPlatformAsync();
         CheckWhenDue();
         NotifyHeader();
     }
@@ -329,6 +330,7 @@ public sealed partial class MainWalletViewModel : BindableModel
         if (_shutdownRequested) return;
         _shutdownRequested = true;
         _ = UiCancellation.Signal(_preferenceStop);
+        _ = UiCancellation.Signal(_platformStop);
         _balanceTimer.Stop();
         _balanceTimer.Tick -= BalanceTick;
         _ = UiCancellation.Signal(_balanceQuery);
@@ -339,7 +341,7 @@ public sealed partial class MainWalletViewModel : BindableModel
     {
         RequestShutdown();
         await _operation.ShutdownAsync();
-        await Task.WhenAll(_balanceWork, _preferenceRead, _preferenceWrite);
+        await Task.WhenAll(_balanceWork, _preferenceRead, _preferenceWrite, _platformWork);
         _operation.Changed -= OperationChanged;
         _balanceHttp?.Dispose();
     }

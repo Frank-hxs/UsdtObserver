@@ -1,0 +1,64 @@
+<UserControl x:Class="Observer.Desktop.CatFeeSettingsPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Foreground="#E6EFF9">
+    <UserControl.Resources>
+        <Style TargetType="Label">
+            <Setter Property="Foreground" Value="#B9CADD"/>
+        </Style>
+    </UserControl.Resources>
+    <StackPanel>
+        <StackPanel x:Name="AccountEditor">
+            <DockPanel>
+                <TextBlock x:Name="AccountStatus" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="#92C9C0"/>
+                <TextBlock Text="CatFee 能量租赁" FontSize="22"/>
+            </DockPanel>
+            <TextBlock Text="密钥加密保存在程序目录的 config 中。测试账户会查询平台余额。" Foreground="#A9B7CB" Margin="0,6,0,10" TextWrapping="Wrap"/>
+            <CheckBox x:Name="EnableRental" Content="启用能量租赁" Foreground="#E6EFF9" IsChecked="True" Checked="AccountEdited" Unchecked="AccountEdited" Margin="0,0,0,8"/>
+            <WrapPanel>
+                <StackPanel Margin="0,0,12,8">
+                    <Label Content="CatFee API Key" Target="{Binding ElementName=CatFeeKeyInput}" Padding="0,0,0,4"/>
+                    <PasswordBox x:Name="CatFeeKeyInput" Width="275" MinHeight="36" MaxLength="4096" PasswordChanged="AccountEdited"
+                                 AutomationProperties.Name="CatFee API Key" Background="#19283A" Foreground="#E6EFF9" BorderBrush="#456078"/>
+                </StackPanel>
+                <StackPanel Margin="0,0,12,8">
+                    <Label Content="CatFee API Secret" Target="{Binding ElementName=CatFeeSecretInput}" Padding="0,0,0,4"/>
+                    <PasswordBox x:Name="CatFeeSecretInput" Width="275" MinHeight="36" MaxLength="4096" PasswordChanged="AccountEdited"
+                                 AutomationProperties.Name="CatFee API Secret" Background="#19283A" Foreground="#E6EFF9" BorderBrush="#456078"/>
+                </StackPanel>
+            </WrapPanel>
+            <WrapPanel>
+                <Button x:Name="SaveCatFeeKey" Content="保存账户设置" Click="SaveAccountClick" Margin="0,0,8,0" Padding="16,6"/>
+                <Button x:Name="TestAccount" Content="测试账户" Click="TestClick" Padding="16,6"/>
+            </WrapPanel>
+        </StackPanel>
+        <TextBlock x:Name="AccountFeedback" Foreground="#F2CC86" Margin="0,7,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+        <Separator Margin="0,14,0,10" Background="#22354A"/>
+        <StackPanel x:Name="NodeEditor">
+            <DockPanel>
+                <TextBlock x:Name="NodeStatus" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="#92C9C0"/>
+                <TextBlock Text="无感能量节点" FontSize="18"/>
+            </DockPanel>
+            <TextBlock Text="填写专属节点域名，例如 xxxx.catfee.vip。测试连接会读取最新区块头。" Foreground="#A9B7CB" Margin="0,6,0,10" TextWrapping="Wrap"/>
+            <CheckBox x:Name="EnableNode" Content="启用无感节点" Foreground="#E6EFF9" IsChecked="True" Checked="NodeEdited" Unchecked="NodeEdited" Margin="0,0,0,8"/>
+            <WrapPanel>
+                <StackPanel Margin="0,0,12,8">
+                    <Label Content="无感节点域名" Target="{Binding ElementName=CatFeeNodeUrlInput}" Padding="0,0,0,4"/>
+                    <TextBox x:Name="CatFeeNodeUrlInput" Width="330" MinHeight="36" MaxLength="256" TextChanged="NodeEdited"
+                             AutomationProperties.Name="CatFee 无感节点域名" Background="#19283A" Foreground="#E6EFF9" BorderBrush="#456078"/>
+                </StackPanel>
+                <StackPanel Margin="0,0,12,8">
+                    <Label Content="节点密钥（可留空）" Target="{Binding ElementName=CatFeeNodeKeyInput}" Padding="0,0,0,4"/>
+                    <PasswordBox x:Name="CatFeeNodeKeyInput" Width="275" MinHeight="36" MaxLength="4096" PasswordChanged="NodeEdited"
+                                 AutomationProperties.Name="CatFee 无感节点密钥" Background="#19283A" Foreground="#E6EFF9" BorderBrush="#456078"/>
+                </StackPanel>
+            </WrapPanel>
+            <WrapPanel>
+                <Button x:Name="SaveCatFeeNode" Content="保存节点设置" Click="SaveNodeClick" Margin="0,0,8,0" Padding="16,6"/>
+                <Button x:Name="TestNode" Content="测试连接" Click="TestClick" Margin="0,0,8,0" Padding="16,6"/>
+                <Button x:Name="ClearCatFeeNode" Content="清除节点配置" Click="ClearNodeClick" Padding="16,6" Background="#3A2A33" Foreground="#FFD2D2"/>
+            </WrapPanel>
+        </StackPanel>
+        <TextBlock x:Name="NodeFeedback" Foreground="#F2CC86" Margin="0,7,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+    </StackPanel>
+</UserControl>

@@ -63,7 +63,7 @@ public sealed class FeeEstimateDiagnosticsTests
     }
 
     [Fact]
-    public void ConstantResultFalseWithoutMatchingTransferLogIsStillARealFailure()
+    public void ConstantResultFalseWithoutMatchingTransferLogStillBlocksEstimation()
     {
         // 日志缺失或对不上（金额/地址不符）：constant_result 的 false 依旧采信。
         var sim = JsonSerializer.Serialize(new
@@ -88,7 +88,8 @@ public sealed class FeeEstimateDiagnosticsTests
         });
         var fees = Calculate(sim);
         Assert.Null(fees.EnergyUsed);
-        Assert.Contains("合约模拟返回 false", fees.Notice);
+        Assert.Equal(FeeSimulationStatus.Failed, fees.SimulationStatus);
+        Assert.Contains("合约模拟返回 false（constant_result），该返回值未说明失败原因", fees.Notice);
     }
 
     [Fact]

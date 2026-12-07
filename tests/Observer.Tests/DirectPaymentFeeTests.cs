@@ -70,6 +70,25 @@ public sealed class DirectPaymentFeeTests
     }
 
     [Fact]
+    public void RentalOnlyHelpsWhenEnergyIsTheReasonForTheTrxShortfall()
+    {
+        var fees = DirectPaymentService.CalculateFees(Payment, Simulation, Prices,
+            Json(new { EnergyLimit = 60000, EnergyUsed = 6000, NetLimit = 0, freeNetLimit = 0 }));
+        var canPay = new DirectPaymentFunding(fees, 2_000_000, 2_000_000);
+        var energyShort = canPay with { TrxSun = 500_000 };
+        var bandwidthShort = canPay with { TrxSun = 0 };
+        Assert.Equal("", canPay.HoldReason(Payment));
+        Assert.Equal(0, canPay.EnergyToRent);
+        Assert.Equal("", energyShort.HoldReason(Payment));
+        Assert.Equal(11_000, energyShort.EnergyToRent);
+        Assert.Contains("带宽费", bandwidthShort.HoldReason(Payment));
+        Assert.Contains("USDT", (canPay with { UsdtSun = 0 }).HoldReason(Payment));
+        var missingFees = new DirectPaymentFunding(fees with { EnergyTrx = null }, 2_000_000, 2_000_000);
+        Assert.NotEmpty(missingFees.HoldReason(Payment));
+        Assert.Equal(0, missingFees.EnergyToRent);
+    }
+
+    [Fact]
     public void EstimatedBytesMatchActualEncodedSizeWithResultAllowance()
     {
         const long timestamp = 1_800_000_000_000;

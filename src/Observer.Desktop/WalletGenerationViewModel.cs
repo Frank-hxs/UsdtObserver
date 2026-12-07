@@ -35,9 +35,7 @@ public sealed class WalletGenerationViewModel : BindableModel
             if (WalletShardRegistry.TryGetByVault(vault.DatabasePath, out _)) _shards = new MySqlWalletShardSet(vault.DatabasePath);
         }
         _dispatcher = Application.Current.Dispatcher;
-        _storageReady = !StorageRegistry.IsMySql(vault.DatabasePath);
-        _hasVault = _storageReady && File.Exists(vault.DatabasePath);
-        _status = !_storageReady ? "正在检查 MySQL 钱包库…" : _hasVault ? "钱包库已存在，每次开始前需要解锁" : "首次开始时创建独立加密钱包库";
+        _status = HasMySqlStorage ? "正在检查 MySQL 钱包库…" : "请在「设置与维护 → 数据库连接」配置 MySQL 钱包库。";
         StartCommand = new AsyncCommand(StartFromDialogAsync, Report);
         StopCommand = new AsyncCommand(StopAsync, Report);
         BackupCommand = new AsyncCommand(BackupFromDialogAsync, Report);
@@ -51,9 +49,17 @@ public sealed class WalletGenerationViewModel : BindableModel
     }
 
     public string DatabasePath => _vault.DatabasePath;
-    public string DatabaseLocation => _shards is { Shards.Count: > 1 }
-        ? string.Join('\n', _shards.Shards.Select(shard => $"{shard.Index:00} · {StorageBackend.Location(shard.Wallet.DatabasePath)}"))
-        : StorageBackend.Location(DatabasePath);
+    private bool HasMySqlStorage => StorageRegistry.IsMySql(DatabasePath);
+    public string DatabaseLocation
+    {
+        get
+        {
+            if (!HasMySqlStorage) return "MySQL 钱包库未配置";
+            return _shards is { Shards.Count: > 1 }
+                ? string.Join('\n', _shards.Shards.Select(shard => $"{shard.Index:00} · {StorageBackend.Location(shard.Wallet.DatabasePath)}"))
+                : StorageBackend.Location(DatabasePath);
+        }
+    }
     public bool PrivateKeysPlaintext => _plain != null;
     public int ShardCount => _shards?.Registration.Options.WalletShardCount ?? 1;
     public string StorageTitle => PrivateKeysPlaintext ? $"MySQL 钱包库 · {ShardCount} 个分片 · 私钥明文" : "加密钱包库";
@@ -66,7 +72,7 @@ public sealed class WalletGenerationViewModel : BindableModel
     public string StorageNotice => PrivateKeysPlaintext
         ? "私钥与备份均为明文。能够读取私钥表或备份的人可以使用对应钱包。"
         : "钱包库与监控数据库分别保存。停止生成后可备份；旧备份不包含之后新增的钱包。";
-    public bool HasVault => StorageRegistry.IsMySql(DatabasePath) ? _hasVault : File.Exists(DatabasePath);
+    public bool HasVault => _hasVault;
     public bool IsBusy => _backingUp || _process.Snapshot.State is WalletGenerationState.Starting or WalletGenerationState.Running or WalletGenerationState.Stopping;
     public bool CanStart => !_closing && _storageReady && !IsBusy;
     public bool CanStop => !_closing && _process.Snapshot.State is WalletGenerationState.Starting or WalletGenerationState.Running;
@@ -86,7 +92,7 @@ public sealed class WalletGenerationViewModel : BindableModel
 
     public async Task InitializeStorageAsync()
     {
-        if (_storageReady) return;
+        if (_storageReady || !HasMySqlStorage) return;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         _initializationCancellation = deadline;
         try
@@ -254,6 +260,7 @@ public sealed class WalletGenerationViewModel : BindableModel
     private string ErrorText(string code) => code switch
     {
         "WorkerUnavailable" => "缺少钱包生成组件，请使用完整发布包",
+        "MySqlConfigurationUnavailable" => "无法读取 MySQL 配置，请在「设置与维护 → 数据库连接」检查设置。",
         "VaultUnavailable" => PrivateKeysPlaintext ? "MySQL 明文钱包库暂不可用，请检查数据库连接和表结构" : "无法解锁或保存钱包库，请核对密码、文件状态或是否被其他任务使用",
         "AlreadyRunning" => "该钱包目录已有生成任务，请先停止原任务",
         "CatalogUnavailable" => PrivateKeysPlaintext ? "公开地址目录暂不可用，已提交的明文钱包保留；修复目录后可重新开始" : "公开地址目录暂不可用，已提交的加密钱包保留；修复目录后可重新开始",

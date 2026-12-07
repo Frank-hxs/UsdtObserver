@@ -126,6 +126,13 @@ public partial class App : Application
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
+        if (TaskExpenseJournal.TryReadRentalEntry(line, out var taskId, out var charge))
+        {
+            // Retain the settled order after the activity log rotates. Only the history view reads this archive.
+            try { new TaskExpenseJournal(Path.Combine(Paths.DataDirectory, "disbursements.db")).SaveRental(taskId, charge); }
+            catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException)
+            { Log(ex); }
+        }
     }
     internal static void LogShutdown(string stage, TimeSpan elapsed) =>
         AppendDiagnostic(FormattableString.Invariant($"shutdown stage={stage} elapsedMs={elapsed.TotalMilliseconds:0}"));

@@ -13,18 +13,93 @@ public sealed partial class WalletHistoryStore
         SELECT Id,RequestId,CreatedUtc,OwnerAddress,Recipient,AmountSun,FeeLimitSun,TxHash,State,Detail FROM DirectPayments
         """;
 
-    public async Task<IReadOnlyList<DirectPaymentRecord>> DirectPageAsync(long beforeId, int take, CancellationToken token)
+    public async Task<IReadOnlyList<DirectPaymentRecord>> DirectPageAsync(long beforeId, int take, CancellationToken token,
+        DirectReceiptFilter filter = DirectReceiptFilter.All, long sinceUtc = 0)
+    {
+        await using var db = await Journal.OpenAsync(token).ConfigureAwait(false);
+        var predicate = filter switch
+        {
+            DirectReceiptFilter.Received => " AND State=@confirmed",
+            DirectReceiptFilter.NotReceived => " AND State<>@confirmed",
+            DirectReceiptFilter.AwaitingConfirmation => " AND State IN (@awaiting,@submitted)",
+            _ => ""
+        };
+        var limit = Math.Clamp(take, 1, 101);
+        List<DirectPaymentRecord> records = [];
+        while (records.Count < limit)
+        {
+            using var query = db.CreateCommand();
+            query.CommandText = SelectPayments + " WHERE Id<@before AND CreatedUtc>=@since" + predicate + " ORDER BY Id DESC LIMIT @take";
+            query.Parameters.AddWithValue("@before", beforeId);
+            query.Parameters.AddWithValue("@since", sinceUtc);
+            query.Parameters.AddWithValue("@take", limit - records.Count);
+            if (filter is DirectReceiptFilter.Received or DirectReceiptFilter.NotReceived)
+                query.Parameters.AddWithValue("@confirmed", (long)DirectPaymentState.Confirmed);
+            if (filter == DirectReceiptFilter.AwaitingConfirmation)
+            {
+                query.Parameters.AddWithValue("@awaiting", (long)DirectPaymentState.AwaitingResult);
+                query.Parameters.AddWithValue("@submitted", (long)DirectPaymentState.Submitted);
+            }
+            List<DirectPaymentRecord> page = [];
+            using (var reader = await query.ExecuteReaderAsync(token).ConfigureAwait(false))
+                while (await reader.ReadAsync(token).ConfigureAwait(false)) page.Add(ReadPayment(reader));
+            if (page.Count == 0) break;
+
+            var end = page.Count < limit - records.Count;
+            beforeId = page[^1].Id;
+            await ApplyKnownReceiptsAsync(db, page, token).ConfigureAwait(false);
+            records.AddRange(filter is DirectReceiptFilter.NotReceived or DirectReceiptFilter.AwaitingConfirmation
+                ? page.Where(row => row.State != DirectPaymentState.Confirmed) : page);
+            if (end) break;
+        }
+        return records;
+    }
+
+    internal async Task<decimal> DirectSpendingSinceAsync(long sinceUtc, CancellationToken token)
     {
         await using var db = await Journal.OpenAsync(token).ConfigureAwait(false);
         using var query = db.CreateCommand();
-        query.CommandText = SelectPayments + " WHERE Id<@before ORDER BY Id DESC LIMIT @take";
-        query.Parameters.AddWithValue("@before", beforeId);
-        query.Parameters.AddWithValue("@take", Math.Clamp(take, 1, 101));
-        List<DirectPaymentRecord> records = [];
+        query.CommandText = "SELECT COALESCE(SUM(AmountSun),0) FROM DirectPayments WHERE CreatedUtc>=@since AND State IN (@awaiting,@submitted,@confirmed)";
+        query.Parameters.AddWithValue("@since", sinceUtc);
+        query.Parameters.AddWithValue("@awaiting", (long)DirectPaymentState.AwaitingResult);
+        query.Parameters.AddWithValue("@submitted", (long)DirectPaymentState.Submitted);
+        query.Parameters.AddWithValue("@confirmed", (long)DirectPaymentState.Confirmed);
+        return Convert.ToDecimal(await query.ExecuteScalarAsync(token).ConfigureAwait(false), CultureInfo.InvariantCulture);
+    }
+
+    public async Task<IReadOnlyDictionary<long, DirectPaymentRecord>> ReadObservedDirectPaymentsAsync(
+        IReadOnlyList<ReceiptWatchRow> watches, CancellationToken token)
+    {
+        if (watches.Count == 0) return new Dictionary<long, DirectPaymentRecord>();
+        await using var db = await Journal.OpenAsync(token).ConfigureAwait(false);
+        using var query = db.CreateCommand();
+        var entries = new List<string>(watches.Count);
+        for (var i = 0; i < watches.Count; i++)
+        {
+            var watch = watches[i];
+            entries.Add($"SELECT @id{i},@address{i},@start{i},@end{i}");
+            query.Parameters.AddWithValue($"@id{i}", watch.Id);
+            query.Parameters.AddWithValue($"@address{i}", watch.Address);
+            query.Parameters.AddWithValue($"@start{i}", watch.CreatedUtc - watch.WatchHours * 3_600_000L);
+            query.Parameters.AddWithValue($"@end{i}", watch.ObserveUntil.ToUnixTimeMilliseconds());
+        }
+        query.CommandText = "WITH observed(WatchId,Address,StartUtc,EndUtc) AS (" + string.Join(" UNION ALL ", entries) + "), " + """
+            newest AS (
+                SELECT o.WatchId, MAX(p.Id) AS PaymentId
+                FROM observed AS o JOIN DirectPayments AS p ON p.Recipient=o.Address AND p.CreatedUtc BETWEEN o.StartUtc AND o.EndUtc
+                GROUP BY o.WatchId
+            )
+            SELECT p.Id,p.RequestId,p.CreatedUtc,p.OwnerAddress,p.Recipient,p.AmountSun,p.FeeLimitSun,p.TxHash,p.State,p.Detail,n.WatchId
+            FROM newest AS n JOIN DirectPayments AS p ON p.Id=n.PaymentId
+            """;
+        var matched = new Dictionary<long, DirectPaymentRecord>();
         using (var reader = await query.ExecuteReaderAsync(token).ConfigureAwait(false))
-            while (await reader.ReadAsync(token).ConfigureAwait(false)) records.Add(ReadPayment(reader));
-        await ApplyKnownReceiptsAsync(db, records, token).ConfigureAwait(false);
-        return records;
+            while (await reader.ReadAsync(token).ConfigureAwait(false))
+                matched.Add(reader.GetInt64(10), ReadPayment(reader));
+        var payments = matched.Values.DistinctBy(row => row.Id).ToList();
+        await ApplyKnownReceiptsAsync(db, payments, token).ConfigureAwait(false);
+        var refreshed = payments.ToDictionary(row => row.Id);
+        return matched.ToDictionary(item => item.Key, item => refreshed[item.Value.Id]);
     }
 
     internal async Task<DirectPaymentRecord?> FindDirectAsync(string requestId, CancellationToken token)

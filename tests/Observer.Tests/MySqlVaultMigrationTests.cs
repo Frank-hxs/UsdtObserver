@@ -77,6 +77,10 @@ public sealed class MySqlVaultMigrationTests
             Assert.Equal(catalogId, (await fixture.Catalog.SummaryAsync()).CatalogId);
             await using var recovered = await fixture.Vault.UnlockAsync(password);
             Assert.Equal(vaultId, recovered.VaultId); Assert.Equal(entries[^1].Id, await recovered.ReadCatalogSyncAsync(catalogId));
+            await recovered.SaveCatalogSyncAsync(catalogId, 0, reset: true);
+            Assert.Equal(0, await recovered.ReadCatalogSyncAsync(catalogId));
+            await recovered.SaveCatalogSyncAsync(catalogId, entries[^1].Id);
+            Assert.Equal(entries[^1].Id, await recovered.ReadCatalogSyncAsync(catalogId));
             var page = await recovered.ReadPageAsync(); Assert.Equal(entries, page.Rows);
             for (var i = 0; i < entries.Count; i++)
             {

@@ -39,6 +39,7 @@ public sealed class WalletTransferHistoryViewModel : BindableModel
     internal ApplicationPaths RentalPaths { get; init; } = new(AppContext.BaseDirectory);
     public ICommand CheckReceiptCommand { get; }
     public CursorList<DirectPaymentRecord,long> DirectPages { get; }
+    public DirectReceiptObservationViewModel ReceiptObservation { get; }
     public TaskTransferHistoryViewModel TaskHistory { get; }
     public ICommand OpenTaskHistoryCommand { get; }
     public bool CanOpenPayment => _direct != null && !_windowOpen && !_stop.IsCancellationRequested;
@@ -66,6 +67,7 @@ public sealed class WalletTransferHistoryViewModel : BindableModel
         string taskLedgerPath)
     {
         _ledger = ledger; _sync = sync; _direct = direct;
+        ReceiptObservation = new(ledger, direct, taskLedgerPath);
         TaskHistory = new(taskLedgerPath);
         OpenTaskHistoryCommand = new UiCommand(parameter =>
         {
@@ -143,6 +145,7 @@ public sealed class WalletTransferHistoryViewModel : BindableModel
     }
     public void Start()
     {
+        ReceiptObservation.Start();
         if (_sync != null && _worker == null && !_stop.IsCancellationRequested) _worker = RunAsync(_stop.Token);
     }
     public void SetVisible(bool visible)
@@ -200,12 +203,13 @@ public sealed class WalletTransferHistoryViewModel : BindableModel
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
-    public void RequestShutdown() { _ = UiCancellation.Signal(_stop); SetVisible(false); }
+    public void RequestShutdown() { _ = UiCancellation.Signal(_stop); SetVisible(false); ReceiptObservation.RequestShutdown(); }
     public async Task ShutdownAsync()
     {
         RequestShutdown();
         if (_worker != null) await _worker;
         await _receiptWork;
+        await ReceiptObservation.ShutdownAsync();
         _direct?.Dispose();
     }
 }

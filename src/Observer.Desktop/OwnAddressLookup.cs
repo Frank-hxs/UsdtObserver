@@ -38,6 +38,10 @@ internal sealed class OwnAddressLookup(OwnWalletCatalogStore catalog, WalletShar
             return ("已找到 · 已导入的主钱包", null);
         for (var i = 0; i < shardCount; i++)
             if (i != routed && await InCatalog(i).ConfigureAwait(false)) return ($"已找到 · 软件生成的钱包 · 分库 {i}", i);
+        // 分片零保留旧记录：分片启用前生成的地址仍在基础目录库，最后再查一次（密钥由基础钱包库兜底读取）。
+        if (StorageRegistry.TryGet(registration.CatalogPath, out var baseCatalog) && baseCatalog.Role == RelationalStoreRole.Catalog &&
+            await ContainsAsync(baseCatalog, baseCatalog.DatabaseName, address, main: false, token).ConfigureAwait(false))
+            return ("已找到 · 软件生成的钱包（旧版目录）", null);
         return ("未在自有地址目录或导入的主钱包中找到", null);
     }
 
