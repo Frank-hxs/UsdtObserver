@@ -1,25 +1,28 @@
 using System.Globalization;
+using System.Net.Http;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Input;
 using Observer.Core;
 using Observer.Infrastructure;
-
 namespace Observer.Desktop;
 
-public sealed record ReceiptObservationRow(ReceiptWatchRow? Watch, DirectPaymentRecord? Payment)
+public sealed record ReceiptObservationRow(ReceiptWatchRow? Watch, DirectPaymentRecord? Payment, ReceiptPaymentRow? Receipt = null)
 {
     public long Id => Watch?.Id ?? Payment!.Id;
     public string Recipient => Watch?.Address ?? Payment!.Recipient;
     public string Label => Watch?.Label ?? "";
     public string Added => Watch?.CreatedText ?? "—";
     public string Remaining => Watch?.RemainingText ?? "—";
-    public string ReceiptStatusText => Payment?.ReceiptStatusText ?? "未发现转账";
+    public string ReceiptStatusText => Payment?.ReceiptStatusText ?? (Receipt != null ? "已收到" : "未发现转账");
     public DirectPaymentState? State => Payment?.State;
-    public string TimeText => Payment?.TimeText ?? "—";
-    public string AmountText => Payment?.AmountText ?? "—";
-    public string Owner => Payment?.Owner ?? "";
-    public string Hash => Payment?.Hash ?? "";
-    public string Detail => Payment?.Detail ?? "";
+    public bool Received => Payment?.State == DirectPaymentState.Confirmed || Receipt != null;
+    public string TimeText => Payment?.TimeText ?? (Receipt != null
+        ? DateTimeOffset.FromUnixTimeMilliseconds(Receipt.BlockTimeUtc).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) : "—");
+    public string AmountText => Payment?.AmountText ?? Receipt?.AmountText ?? "—";
+    public string Owner => Payment?.Owner ?? Receipt?.Sender ?? "";
+    public string Hash => Payment?.Hash ?? Receipt?.TxHash ?? "";
+    public string Detail => Payment?.Detail ?? (Receipt != null ? "链上收款 " + Receipt.TxHash : "");
 }
 
 public sealed class DirectReceiptObservationViewModel : BindableModel
@@ -27,6 +30,7 @@ public sealed class DirectReceiptObservationViewModel : BindableModel
     private readonly WalletHistoryStore? _ledger;
     private readonly DirectPaymentService? _payments;
     private readonly DisbursementStore _watches;
+    private readonly Func<NodeConnection?>? _connection;
     private readonly CancellationTokenSource _stop = new();
     private Task? _poll;
     private Task _manual = Task.CompletedTask;
@@ -40,10 +44,12 @@ public sealed class DirectReceiptObservationViewModel : BindableModel
     private string _newAddress = "", _newLabel = "", _newHours = "24";
     private string _feedback = "";
 
-    internal DirectReceiptObservationViewModel(WalletHistoryStore? ledger, DirectPaymentService? payments, string watchLedgerPath)
+    internal DirectReceiptObservationViewModel(WalletHistoryStore? ledger, DirectPaymentService? payments, string watchLedgerPath,
+        Func<NodeConnection?>? connection = null)
     {
         _ledger = ledger;
         _payments = payments;
+        _connection = connection;
         _watches = new(watchLedgerPath);
         Pages = new(long.MaxValue, ReadPageAsync, row => row.Id,
             _ => Feedback = "读取收款观察失败，请检查台账和 MySQL 连接。", 25);
@@ -160,12 +166,14 @@ public sealed class DirectReceiptObservationViewModel : BindableModel
             if (addresses.Count == 0) break;
             var matched = _ledger == null ? new Dictionary<long, DirectPaymentRecord>()
                 : await _ledger.ReadObservedDirectPaymentsAsync(addresses, token);
+            var receipts = await _watches.ReadLatestReceiptPaymentsAsync(addresses.Select(a => a.Id).ToArray(), token);
             foreach (var address in addresses)
             {
                 matched.TryGetValue(address.Id, out var payment);
-                var received = payment?.State == DirectPaymentState.Confirmed;
+                receipts.TryGetValue(address.Id, out var receipt);
+                var received = payment?.State == DirectPaymentState.Confirmed || receipt != null;
                 if ((filter == DirectReceiptFilter.Received && !received) || (filter == DirectReceiptFilter.NotReceived && received)) continue;
-                rows.Add(new(address, payment));
+                rows.Add(new(address, payment, receipt));
                 if (rows.Count == take) return rows;
             }
             if (addresses.Count < take) break;
@@ -249,6 +257,47 @@ public sealed class DirectReceiptObservationViewModel : BindableModel
         finally { _checking = false; Notify(nameof(CanCheck)); }
     }
 
+    /// <summary>逐条查询观察地址在链上收到的 USDT 转账（TronGrid v1 TRC20 明细，only_to）。失败只吞掉，不影响列表。</summary>
+    private async Task FetchChainReceiptsAsync(IReadOnlyList<ReceiptWatchRow> watches, CancellationToken token)
+    {
+        if (_connection?.Invoke() is not { } node || watches.Count == 0) return;
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        foreach (var watch in watches)
+        {
+            if (token.IsCancellationRequested || _stop.IsCancellationRequested) return;
+            var batch = new List<(string TxHash, string Sender, long AmountSun, long BlockTimeUtc)>();
+            try
+            {
+                var since = watch.LastCheckedUtc > 0 ? watch.LastCheckedUtc : watch.CreatedUtc - 24L * 3600 * 1000;
+                var url = node.Endpoint.TrimEnd('/') + "/v1/accounts/" + watch.Address +
+                    "/transactions/trc20?only_to=true&limit=20&contract_address=" + UsdtContract +
+                    "&min_timestamp=" + since.ToString(CultureInfo.InvariantCulture);
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                if (!string.IsNullOrEmpty(node.ApiKey)) request.Headers.Add("TRON-PRO-API-KEY", node.ApiKey);
+                using var response = await http.SendAsync(request, token).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode) continue;
+                using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false));
+                if (!doc.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array) continue;
+                foreach (var item in data.EnumerateArray())
+                {
+                    if (!item.TryGetProperty("transaction_id", out var hashElement) || hashElement.ValueKind != JsonValueKind.String ||
+                        !item.TryGetProperty("value", out var valueElement) || valueElement.ValueKind != JsonValueKind.String ||
+                        !item.TryGetProperty("block_timestamp", out var timeElement) || !timeElement.TryGetInt64(out var stamp)) continue;
+                    if (!long.TryParse(valueElement.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)) continue;
+                    var sender = item.TryGetProperty("from", out var fromElement) && fromElement.ValueKind == JsonValueKind.String
+                        ? fromElement.GetString() ?? "" : "";
+                    batch.Add((hashElement.GetString()!, sender, value, stamp));
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException) { }
+            if (batch.Count > 0) await _watches.AddReceiptPaymentsAsync(watch.Id, batch, token).ConfigureAwait(false);
+            // 记录本轮检查时间：重启后从上次检查点继续，不重复扫历史。
+            await _watches.TouchReceiptWatchAsync(watch.Id, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), token).ConfigureAwait(false);
+        }
+    }
+
+    private const string UsdtContract = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t";
+
     private async Task PollAsync(CancellationToken token)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(45));
@@ -272,6 +321,8 @@ public sealed class DirectReceiptObservationViewModel : BindableModel
                         var watches = await _watches.ReadManualReceiptWatchesPageAsync(_beforeWatch, perRound, token,
                             DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                         _beforeWatch = watches.Count < perRound ? long.MaxValue : watches[^1].Id;
+                        // 收款观察的核心：直接查链上有没有从外部转入的 USDT（不依赖直付台账）。
+                        await FetchChainReceiptsAsync(watches, token);
                         var latest = await _ledger!.ReadObservedDirectPaymentsAsync(watches, token);
                         pending = latest.Values.Where(row => row.CanCheckReceipt).DistinctBy(row => row.Hash).ToArray();
                     }

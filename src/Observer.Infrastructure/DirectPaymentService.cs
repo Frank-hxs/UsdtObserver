@@ -65,6 +65,13 @@ public sealed partial class DirectPaymentService : IDisposable
         get { lock (SeamlessSync) return _seamlessNode.Key; }
         set { lock (SeamlessSync) _seamlessNode.Key = value; }
     }
+    // 同一付款地址的广播串行化：并行任务同时广播时，带宽/资源保护按笔生效，避免两笔竞争带宽导致其中一笔被网络丢弃。
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> BroadcastLocks =
+        new(StringComparer.Ordinal);
+    private static SemaphoreSlim BroadcastLock(string owner) => BroadcastLocks.GetOrAdd(owner, _ => new SemaphoreSlim(1, 1));
+    // 同一地址两次广播之间至少间隔 3 秒：节点的带宽/资源保护约需 2 秒生效，间隔太近时后一笔可能被节点接受却不上链。
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> LastBroadcastTicks = new(StringComparer.Ordinal);
+
     public static void ConfigureSeamlessNode(string? endpoint, string? key)
     {
         lock (SeamlessSync) _seamlessNode = (endpoint, endpoint == null ? null : key);
@@ -75,6 +82,10 @@ public sealed partial class DirectPaymentService : IDisposable
     internal async Task<(DirectPaymentState State, string Detail)> BroadcastAsync(NodeConnection node, SignedDirectPayment signed, CancellationToken token,
         string stage = "交易广播", string owner = "", long bandwidthBytes = 345)
     {
+        var gate = owner.Length > 0 ? BroadcastLock(owner) : null;
+        if (gate != null) await gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
         DirectPaymentState state;
         string detail;
         var seamless = false;
@@ -85,8 +96,9 @@ public sealed partial class DirectPaymentService : IDisposable
             lock (SeamlessSync) settings = _seamlessNode;
             (seamless, routeReason) = string.IsNullOrEmpty(settings.Endpoint) ? (false, "未配置无感节点")
                 : await ChooseBroadcastAsync(node, owner, token, bandwidthBytes).ConfigureAwait(false);
+            LogPaymentState(signed.Hash, DirectPaymentState.AwaitingResult, "节点：" + (seamless ? "CatFee 无感" : "原节点") + "（" + routeReason + "）· 正在广播", stage);
             using var request = seamless
-                ? RequestAt(settings.Endpoint!, "wallet/broadcasthex", new { transaction = signed.TransactionHex }, settings.Key)
+                ? RequestAt(settings.Endpoint!, "wallet/broadcasttransaction", SeamlessBody(signed), settings.Key)
                 : Request(node, "wallet/broadcasthex", new { transaction = signed.TransactionHex });
             var reply = await SendOnceAsync(request, token).ConfigureAwait(false);
             (state, detail) = InterpretBroadcast(reply, signed.Hash);
@@ -114,7 +126,11 @@ public sealed partial class DirectPaymentService : IDisposable
                 : rateLimited ? "节点限流或额度不足，请按交易哈希查回执。" : "没有收到有效的节点答复，请按交易哈希查回执。";
         }
         LogPaymentState(signed.Hash, state, $"节点：{(seamless ? "CatFee 无感" : "原节点")}（{routeReason}）· {detail}", stage);
+        if (seamless && state == DirectPaymentState.NodeRejected && (detail.Contains("BANDWITH", StringComparison.OrdinalIgnoreCase) || detail.Contains("resource insufficient", StringComparison.OrdinalIgnoreCase) || detail.Contains("账户带宽", StringComparison.Ordinal)))
+            detail = "CatFee 无感节点只代付能量、不代付带宽（官方 FAQ），本笔带宽需主钱包自备（约 0.345 TRX）或开通 CatFee 波场伴侣的带宽保护。" + detail;
         return (state, detail);
+        }
+        finally { gate?.Release(); }
     }
 
     /// <summary>读取并核验一笔交易在 solidified 节点的回执；无回执或未证实时返回 null（不写直付库）。</summary>
@@ -187,7 +203,8 @@ public sealed partial class DirectPaymentService : IDisposable
         if (freeBytes >= bytes || stakedBytes >= bytes)
             return (false, $"带宽足够（免费 {freeBytes:N0} / 质押 {stakedBytes:N0} 字节，单源需 ≥{bytes}）");
         if (trxSun is null) return (false, "钱包余额未知，保持原节点");
-        if (bandwidthPriceTrx is not { } price) return (false, "链上带宽费率未知，保持原节点");
+        // 费率读不到时按链上默认 1000 SUN/字节兜底：宁可多走一次无感节点，也不能让钱包因带宽不足被节点拒绝。
+        if (bandwidthPriceTrx is not { } price) price = 0.001m;
         var cost = bytes * price;
         var have = trxSun.Value / 1_000_000m;
         if (have >= cost) return (false, $"带宽不足但钱包 TRX {have:0.######} 可付带宽费 {cost:0.######} TRX");
@@ -250,6 +267,13 @@ public sealed partial class DirectPaymentService : IDisposable
         }
         return null;
     }
+    /// <summary>CatFee 无感节点按 JSON 交易格式广播（raw_data_hex + signature），与文档示例一致。</summary>
+    private static object SeamlessBody(SignedDirectPayment signed)
+    {
+        var (raw, signatures) = DirectPaymentTransaction.SplitSigned(signed.TransactionHex);
+        return new { raw_data_hex = raw, signature = signatures };
+    }
+
     private static HttpRequestMessage RequestAt(string baseUrl, string route, object body, string? key)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, new Uri(baseUrl.TrimEnd('/') + "/" + route))
@@ -277,10 +301,32 @@ public sealed partial class DirectPaymentService : IDisposable
         obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
             ? v.GetString() ?? "" : "";
 
+    /// <summary>CatFee 无感节点业务错误码的中文解释（与转账中断相关的部分）。</summary>
+    private static string CatFeeNodeReason(int code) => code switch
+    {
+        106 => "平台限流（code 106），请降低频率后重试",
+        201 => "CatFee 平台账户余额不足（code 201），请充值平台余额",
+        1101 => "该地址已绑定其他托管服务（code 1101）",
+        1102 => "托管地址尚未在 TRON 激活（code 1102）",
+        1201 => "无感能量入口已禁用（code 1201），请在 CatFee 用户中心启用",
+        1202 => "交易 owner 地址尚未绑定到入口（code 1202），请绑定该地址或改用无认证入口",
+        1203 => "绑定地址已禁用（code 1203）",
+        1204 => "绑定地址已过期（code 1204）",
+        1205 => "绑定地址配额不足（code 1205），请补充配额",
+        1206 => "配额模式或配置发生变化（code 1206），请刷新配置后重试",
+        1207 => "当前配额模式不支持该交易类型（code 1207）",
+        1208 => "单笔能量需求超过配额上限（code 1208），增加总配额不能解除单笔限制",
+        1209 => "能量估算或购买数量超出允许范围（code 1209）",
+        _ => "CatFee 无感节点拒绝（code " + code.ToString(System.Globalization.CultureInfo.InvariantCulture) + "）"
+    };
     internal static (DirectPaymentState, string) InterpretBroadcast(JsonElement reply, string hash)
     {
         const string uncertain = "节点答复不完整，请按交易哈希查回执。";
         var code = Field(reply,"code");
+        // CatFee 无感节点的业务错误码（数值）：入口禁用、地址未绑定、配额不足、单笔超限、平台余额不足等。
+        if (reply.ValueKind == JsonValueKind.Object && reply.TryGetProperty("code", out var numericCode) &&
+            numericCode.ValueKind == JsonValueKind.Number && numericCode.TryGetInt32(out var catfeeCode) && catfeeCode > 0)
+            return (DirectPaymentState.NodeRejected, CatFeeNodeReason(catfeeCode) + " · " + OperationDiagnostics.NodeReason(Field(reply, "message")));
         if (reply.ValueKind != JsonValueKind.Object || !reply.TryGetProperty("result", out var result) ||
             reply.TryGetProperty("Error", out _) || !string.Equals(Field(reply,"txid"), hash, StringComparison.OrdinalIgnoreCase))
         {

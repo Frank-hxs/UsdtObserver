@@ -64,10 +64,10 @@ public sealed class WalletTransferHistoryViewModel : BindableModel
         : this(ledger, sync, direct, Path.Combine(AppContext.BaseDirectory, "data", "disbursements.db")) { }
 
     public WalletTransferHistoryViewModel(WalletHistoryStore? ledger, WalletTransferSync? sync, DirectPaymentService? direct,
-        string taskLedgerPath)
+        string taskLedgerPath, Func<NodeConnection?>? connection = null)
     {
         _ledger = ledger; _sync = sync; _direct = direct;
-        ReceiptObservation = new(ledger, direct, taskLedgerPath);
+        ReceiptObservation = new(ledger, direct, taskLedgerPath, connection);
         TaskHistory = new(taskLedgerPath);
         OpenTaskHistoryCommand = new UiCommand(parameter =>
         {

@@ -34,17 +34,21 @@ public sealed record EnergyPaymentDecision(EnergyPaymentAction Action, long Need
 
         var rentalTotal = checked(RentTrx + bandwidthFee.Value);
         var directTotal = checked(energyFee.Value + bandwidthFee.Value);
-        var detail = $"平台租金 {RentTrx:0.######} TRX，带宽费约 {bandwidthFee:0.######} TRX，合计约 {rentalTotal:0.######} TRX。直接付网络费约 {directTotal:0.######} TRX。";
+        var detail = $"平台租金 {RentTrx:0.######} TRX（从 CatFee 平台账户扣），主钱包仅付带宽费约 {bandwidthFee:0.######} TRX。直接付网络费约 {directTotal:0.######} TRX。";
         return this with { RequiresCostReview = rentalTotal >= directTotal, Reason = detail };
     }
 
     public static void CheckApproval(string payer, string? reviewedPayer,
-        EnergyPaymentDecision? reviewed, EnergyPaymentDecision? current, string stage = "签名前复核")
+        EnergyPaymentDecision? reviewed, EnergyPaymentDecision? current, string stage = "签名前复核",
+        DisbursementRentAllowance? autoRent = null)
     {
         if (current?.RequiresCostReview == true || reviewed?.RequiresCostReview == true)
             throw new RentalQuoteChangedException("本次租赁总费用尚未确认低于直接付费，已暂停支出。");
         var approvedRent = reviewed?.Action == EnergyPaymentAction.Rent;
         var requestedRent = current?.Action == EnergyPaymentAction.Rent;
+        // 确认时已授权「执行时能量不足自动补租」：按不超过授权额度的租金直接放行，不再弹回重新确认。
+        if (!approvedRent && requestedRent && autoRent is { } allow && payer == reviewedPayer &&
+            current is { RentTrx: > 0m } && current.RentTrx <= allow.Trx) return;
         if (!approvedRent && !requestedRent) return;
         if (!approvedRent || !requestedRent || payer != reviewedPayer || current!.RentTrx <= 0 || current.RentTrx > reviewed!.RentTrx)
         {

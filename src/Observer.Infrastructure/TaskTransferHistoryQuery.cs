@@ -45,7 +45,14 @@ public static class TaskTransferHistoryQuery
         IReadOnlyList<DisbursementState>? states = null, bool hasExpense = false)
     {
         var expense = hasExpense
-            ? ",(SELECT GROUP_CONCAT(CAST(Json_extract(e.Detail,'$.QuotedSun') AS TEXT)||':'||CAST(Json_extract(e.Detail,'$.PaidSun') AS TEXT),'|') FROM TaskExpenseEvidence e WHERE e.TaskId=Disbursements.Id AND e.Kind='rent') AS RentEvidence"
+            ? """
+                ,(SELECT GROUP_CONCAT(CASE WHEN json_valid(e.Detail)
+                    THEN COALESCE(CASE WHEN json_extract(e.Detail,'$.ConfirmedZeroQuote')=1 THEN json_extract(e.Detail,'$.QuotedSun')
+                                       ELSE NULLIF(json_extract(e.Detail,'$.QuotedSun'),0) END,'')
+                         || ':' || COALESCE(json_extract(e.Detail,'$.PaidSun'),'')
+                    ELSE ':' END,'|')
+                  FROM TaskExpenseEvidence e WHERE e.TaskId=Disbursements.Id AND e.Kind='rent') AS RentEvidence
+                """
             : "";
         var detail = hasDetail
             ? "MainAddress,MatchedAddress,RentNote,FirstFeeSun,FirstNetUsage,SecondFeeSun,SecondNetUsage,FirstEnergyUsage,SecondEnergyUsage"

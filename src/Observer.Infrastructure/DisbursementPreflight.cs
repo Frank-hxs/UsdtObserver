@@ -36,6 +36,12 @@ public sealed record DisbursementHopEnergyPlan(string Text, EnergyPaymentDecisio
     }
 }
 
+/// <summary>确认时额外授权的自动租赁额度：执行时能量若不够，可按此额度直接下单，不必再次确认。</summary>
+public sealed record DisbursementRentAllowance(int Lots, long Energy, decimal Trx)
+{
+    public override string ToString() => $"{Lots} 份 / {Energy:N0} 能量 / {Trx:0.######} TRX";
+}
+
 /// <summary>两跳执行的广播前预检结果。余额与估算为尽力取得，null 表示本次未读到。</summary>
 public sealed record DisbursementPreflight(
     string MainAddress, string MatchedAddress, string CAddress, decimal AmountUsdt,
@@ -45,6 +51,10 @@ public sealed record DisbursementPreflight(
 {
     public long TaskId { get; init; }
     internal string FirstReserveIssue { get; init; } = "";
+    /// <summary>确认时一并授权「执行时能量不足可自动补租」的上限（按本笔全额能量计算）。</summary>
+    public DisbursementRentAllowance? FirstAutoRent { get; init; }
+    /// <summary>同上，第二笔。</summary>
+    public DisbursementRentAllowance? SecondAutoRent { get; init; }
     public string ActivitySummary
     {
         get

@@ -138,10 +138,14 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
         try
         {
             new CatFeeNodeCredential(new ApplicationPaths(AppContext.BaseDirectory).ConfigurationDirectory).Read().Apply();
+            App.LogActivity(DirectPaymentService.SeamlessEndpoint is { Length: > 0 }
+                ? "无感节点 · 已启用（免费带宽不足时带宽费由平台承担）"
+                : "无感节点 · 未配置（主钱包需自备每笔约 0.35 TRX 带宽费，否则广播会被节点拒绝）");
         }
         catch (Exception ex) when (ex is RentalIssue or System.IO.IOException or UnauthorizedAccessException)
         {
             DirectPaymentService.ConfigureSeamlessNode(null, null);
+            App.LogActivity("无感节点 · 配置读取失败：" + ex.Message);
         }
         TaskPages = new(Monitors, 50); NodePages = new(RequestHealth, 10);
         Monitors.CollectionChanged += (_, _) => TaskPages.Refresh();
@@ -181,7 +185,8 @@ public sealed partial class ShellViewModel : INotifyPropertyChanged
             ? new DirectPaymentService(new MySqlMainWalletStore(vaultPath), historyStore, () => store.Connection(Chain.Tron), probe, engine.ReadOnlyRequests) { ActivityLog = App.LogActivity }
             : null;
         WalletTransfers = new(historyStore, sync, directPayments,
-            System.IO.Path.Combine(System.IO.Path.GetDirectoryName(store.DatabasePath)!, "disbursements.db"));
+            System.IO.Path.Combine(System.IO.Path.GetDirectoryName(store.DatabasePath)!, "disbursements.db"),
+            () => store.Connection(Chain.Tron));
         WalletTransfers.OpenHistory += () => SelectedTab = ShellTabs.WalletTransfers;
         MainWallets.WalletImported += WalletTransfers.RequestSync;
         OpenMainWalletCommand = new UiCommand(_ => SelectedTab = ShellTabs.MainWallets);

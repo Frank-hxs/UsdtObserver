@@ -162,6 +162,27 @@ public sealed class ReceiptWatchViewModel : BindableModel
     }
 
     /// <summary>轮询当前有效的观察：读取地址历史转账，记下转入该地址的 USDT 付款；到期观察自动停止查询。</summary>
+    /// <summary>把最近成功完成任务的匹配地址补进观察名单；返回新增数量。失败只记日志，不影响轮询。</summary>
+    private async Task<int> SelfHealAsync(CancellationToken token)
+    {
+        try
+        {
+            var existing = await Task.Run(() => _ledger.ReadReceiptWatchesAsync(), token).ConfigureAwait(false);
+            var known = existing.Select(row => row.Address).ToHashSet(StringComparer.Ordinal);
+            var added = 0;
+            foreach (var (address, taskId) in await Task.Run(() => _ledger.RecentCompletedMatchesAsync(TimeSpan.FromHours(72)), token).ConfigureAwait(false))
+            {
+                if (known.Contains(address)) continue;
+                await _ledger.EnsureReceiptWatchAsync(address, $"任务 #{taskId}", 24, token).ConfigureAwait(false);
+                known.Add(address);
+                added++;
+                App.LogActivity($"收款观察 · 已完成任务 #{taskId} 的匹配地址已自动加入：{address}");
+            }
+            return added;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { Report(ex); return 0; }
+    }
+
     private async Task PollAsync()
     {
         var node = _connection();
@@ -174,9 +195,21 @@ public sealed class ReceiptWatchViewModel : BindableModel
         IReadOnlyList<ReceiptWatchRow> rows;
         try { rows = await Task.Run(() => _ledger.ReadReceiptWatchesAsync(), token).ConfigureAwait(false); }
         catch (Exception ex) when (ex is not OperationCanceledException) { Report(ex); return; }
+        // 自愈：最近 72 小时成功完成的任务，其匹配地址若还没加入观察就补上（不依赖执行进程是否触发）。
+        // 补录后必须重新读一次名单，否则本轮 active 用的是旧列表，刚加入的地址要等下一轮才处理。
+        var healed = await SelfHealAsync(token).ConfigureAwait(false);
+        if (healed > 0)
+        {
+            try { rows = await Task.Run(() => _ledger.ReadReceiptWatchesAsync(), token).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { Report(ex); }
+        }
         var now = DateTimeOffset.UtcNow;
         var active = rows.Where(row => row.ObserveUntil > now).ToArray();
-        if (active.Length == 0) return;
+        if (active.Length == 0)
+        {
+            if (healed > 0) await RefreshAsync().ConfigureAwait(false);
+            return;
+        }
         var lag = Math.Max(0, node.IndexLagSeconds) * 1000L;
         BlockHeader? boundary = null;
         var found = 0;
@@ -189,7 +222,8 @@ public sealed class ReceiptWatchViewModel : BindableModel
                     watch.Address, 6, 0, ApiKey: node.ApiKey);
                 boundary ??= await _probe.ReadHeaderAsync(config, await _probe.GetHeadAsync(config, token).ConfigureAwait(false), token).ConfigureAwait(false);
                 var until = boundary.TimeUtc - lag;
-                var from = watch.LastCheckedUtc > 0 ? watch.LastCheckedUtc : watch.CreatedUtc;
+                // 首次检查回溯 24 小时：把加入观察前刚发生的收款（例如本任务转给匹配地址的那笔）也补进明细。
+                var from = watch.LastCheckedUtc > 0 ? watch.LastCheckedUtc : watch.CreatedUtc - 24L * 3600 * 1000;
                 if (until <= from) continue;
                 var window = new AddressWindow(watch.Address, config, from, until, boundary.Height, boundary.Hash, null, NewestFirst: true);
                 var page = await _history.ReadPageAsync(window, token).ConfigureAwait(false);

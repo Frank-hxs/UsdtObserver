@@ -10,7 +10,9 @@ public sealed class EnergyPaymentPolicyTests
     {
         var quote = EnergyPaymentDecision.Evaluate(100, 0, 7m, 100, 6m, 20m, 100).ReviewRentalCosts(5m, 2m);
         Assert.True(quote.RequiresCostReview);
-        Assert.Contains("合计约 8 TRX", quote.Reason);
+        // 租金从平台账户扣，主钱包只付带宽费；合计不再包含租金。
+        Assert.Contains("主钱包仅付带宽费约 2 TRX", quote.Reason);
+        Assert.Contains("平台租金 6 TRX", quote.Reason);
         Assert.Contains("直接付网络费约 7 TRX", quote.Reason);
         Assert.Throws<RentalQuoteChangedException>(() => EnergyPaymentDecision.CheckApproval("payer", "payer", quote, quote));
         Assert.True(quote.ReviewRentalCosts(5m, null).RequiresCostReview);

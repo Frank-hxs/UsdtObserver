@@ -37,6 +37,9 @@
                     </ListBox.ItemContainerStyle>
                 </ListBox>
                 <Button Content="刷新" Command="{Binding RefreshCommand}" VerticalAlignment="Bottom" Padding="14,7" Margin="0,0,14,8"/>
+                <Button Content="加入测试任务(4)" Command="{Binding InsertTestTasksCommand}" VerticalAlignment="Bottom" Padding="14,7" Margin="0,0,14,8" Background="#3A2A33" Foreground="#FFD2D2"/>
+                <Button Content="立即加入待办" Command="{Binding EnqueuePendingCommand}" VerticalAlignment="Bottom" Padding="14,7" Margin="0,0,14,8" Background="#2A3B52" Foreground="#DFE7F0"/>
+                <Button Content="一键执行全部待确认" Command="{Binding ExecuteAllCommand}" VerticalAlignment="Bottom" Padding="14,7" Margin="0,0,14,8" Background="#20443F" Foreground="#85E7D1"/>
                 <Button Content="代付设置" Command="{Binding SettingsCommand}" VerticalAlignment="Bottom" Padding="14,7" Margin="0,0,14,8"/>
                 <Button Content="打开日志目录" Command="{Binding OpenLogsCommand}" VerticalAlignment="Bottom" Padding="14,7" Margin="0,0,14,8" Background="#26354B" Foreground="#DFE7F0"/>
                 <Button x:Name="ClearObserved" Content="清空本次待办" Command="{Binding ClearObservationsCommand}" VerticalAlignment="Bottom" Padding="14,7" Margin="0,0,14,8" Background="#26354B" Foreground="#DFE7F0"/>
@@ -87,6 +90,9 @@
                 </DataGridTextColumn>
                 <DataGridTextColumn Header="C 收到" Binding="{Binding ObservedAmountText}" Width="100"/>
                 <DataGridTextColumn Header="代付金额" Binding="{Binding AmountText}" Width="100"/>
+                    <DataGridTextColumn Header="重试" Binding="{Binding RetryText}" Width="64"/>
+                    <DataGridTextColumn Header="下次重试" Binding="{Binding NextRetryText}" Width="90"/>
+                    <DataGridTextColumn Header="最近错误" Binding="{Binding RetryErrorText}" Width="220"/>
                 <DataGridTextColumn Header="匹配地址" Binding="{Binding MatchResultText}" Width="232">
                     <DataGridTextColumn.CellStyle><Style TargetType="DataGridCell" BasedOn="{StaticResource {x:Type DataGridCell}}"><Setter Property="ToolTip" Value="{Binding MatchResultText}"/></Style></DataGridTextColumn.CellStyle>
                 </DataGridTextColumn>

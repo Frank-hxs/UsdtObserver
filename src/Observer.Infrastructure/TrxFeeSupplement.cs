@@ -6,7 +6,7 @@ namespace Observer.Infrastructure;
 internal sealed record TrxFeeSupplement(decimal? AmountTrx, string HoldReason)
 {
     internal static TrxFeeSupplement Review(EnergyPaymentDecision? decision, DirectPaymentFees? fees, long reserveSun,
-        decimal? matchedTrx, decimal? mainTrx, bool alreadyFunded)
+        decimal? matchedTrx, decimal? mainTrx, bool alreadyFunded, bool platformPaysBandwidth = false)
     {
         // 确认方案为租赁时：本跳不需要燃烧补款；但租金不覆盖带宽费，带宽缺口仍需核对。
         if (decision?.Action == EnergyPaymentAction.Rent)
@@ -16,7 +16,8 @@ internal sealed record TrxFeeSupplement(decimal? AmountTrx, string HoldReason)
                 return new(null, "已租能量，但缺少带宽费数值，无法核对匹配地址的带宽支出，已暂停执行。");
             if (matchedTrx is not { } own)
                 return new(null, "已租能量，但未取得匹配地址 TRX 余额，无法核对带宽支出，已暂停执行。");
-            if (own < bandwidth)
+            // 配置了 CatFee 无感节点时带宽由平台承担：匹配地址 TRX 不够也不拦截。
+            if (own < bandwidth && !platformPaysBandwidth)
                 return new(null, $"已租能量，但匹配地址 TRX 不足以支付带宽费：需要约 {bandwidth:0.######} TRX，现有 {own:0.######} TRX，已暂停执行。");
             return new(0m, "");
         }

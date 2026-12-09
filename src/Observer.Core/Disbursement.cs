@@ -51,7 +51,11 @@ public sealed record DisbursementOptions(
     int ConfirmTimeoutSeconds = 120,
     int PollSeconds = 10,
     /// <summary>执行代付的主钱包地址（须已导入私钥）。</summary>
-    string MainWalletAddress = "")
+    string MainWalletAddress = "",
+    /// <summary>自动恢复监控的最大重试次数（0 表示关闭自动重试）。</summary>
+    int RetryMax = 3,
+    /// <summary>自动重试间隔（秒）。</summary>
+    int RetrySeconds = 30)
 {
     public static DisbursementOptions Validate(DisbursementOptions options)
     {
@@ -62,6 +66,8 @@ public sealed record DisbursementOptions(
         if (options.DailyLimit < options.SingleLimit) throw new FormatException("每日上限不能小于单笔上限");
         if (options.FeeLimitSun is < 0 or > 1_000_000_000L) throw new FormatException("费用上限超出允许范围");
         if (options.ConfirmTimeoutSeconds is < 30 or > 3600) throw new FormatException("确认等待时长必须是 30–3600 秒");
+        if (options.RetryMax is < 0 or > 20) throw new FormatException("自动重试次数必须是 0–20");
+        if (options.RetrySeconds is < 10 or > 3600) throw new FormatException("自动重试间隔必须是 10–3600 秒");
         if (options.PollSeconds is < 5 or > 3600) throw new FormatException("扫描间隔必须是 5–3600 秒");
         return options;
     }
@@ -102,9 +108,19 @@ public sealed record DisbursementRow(
     /// <summary>第一笔能量用量（能量单位）。</summary>
     long FirstEnergyUsage = 0,
     /// <summary>第二笔能量用量（能量单位）。</summary>
-    long SecondEnergyUsage = 0)
+    long SecondEnergyUsage = 0,
+    /// <summary>自动恢复监控的重试次数（0 表示没重试过或已成功清空）。</summary>
+    int RetryCount = 0,
+    /// <summary>下次自动重试时间（UTC 毫秒，0 表示无排期）。</summary>
+    long NextRetryUtc = 0,
+    /// <summary>最近一次自动重试的错误原因。</summary>
+    string RetryError = "")
 {
     public TaskWalletCheck? LastWalletCheck { get; init; }
+    public string RetryText => RetryCount == 0 ? "—" : RetryCount + "/3";
+    public string NextRetryText => NextRetryUtc > 0
+        ? DateTimeOffset.FromUnixTimeMilliseconds(NextRetryUtc).ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture) : "—";
+    public string RetryErrorText => RetryError.Length > 60 ? RetryError[..60] + "…" : RetryError;
     private bool MatchReadFailed => State == DisbursementState.Unmatched && Error.StartsWith("匹配查询未完成", StringComparison.Ordinal);
     private bool RegistrationFailed => State == DisbursementState.Unmatched && Error.StartsWith("任务登记未完成", StringComparison.Ordinal);
     private bool LegacyZero => Error.StartsWith("主钱包 USDT 不足：现有 0，需要 ", StringComparison.Ordinal);

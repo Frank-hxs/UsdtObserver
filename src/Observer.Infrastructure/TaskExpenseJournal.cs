@@ -1,12 +1,26 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
 using Observer.Core;
 
 namespace Observer.Infrastructure;
 
-public sealed record TaskRentalCharge(string OrderId, string Owner, long PaidSun, long QuotedSun = 0);
+[method: JsonConstructor]
+public sealed record TaskRentalCharge(string OrderId, string Owner, long PaidSun)
+{
+    public long QuotedSun { get; init; }
+    // The old JSON format wrote zero for an absent quote. Preserve an explicitly confirmed zero separately.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ConfirmedZeroQuote { get; init; }
+
+    public TaskRentalCharge(string OrderId, string Owner, long PaidSun, long QuotedSun) : this(OrderId, Owner, PaidSun)
+    {
+        this.QuotedSun = QuotedSun;
+        ConfirmedZeroQuote = QuotedSun == 0;
+    }
+}
 public sealed record TaskChainCharge(string Leg, TronHistoryReceipt Receipt);
 
 public sealed class TaskExpenseEvidence
@@ -69,7 +83,10 @@ public sealed partial class TaskExpenseJournal(string databasePath)
     public void SaveRental(long taskId, TaskRentalCharge charge) =>
         Save(taskId, "rent", charge.OrderId, JsonSerializer.Serialize(charge));
 
-    private void Save(long taskId, string kind, string reference, string json)
+    public void SaveLoggedRental(long taskId, TaskRentalCharge charge) =>
+        Save(taskId, "rent", charge.OrderId, JsonSerializer.Serialize(charge), fromActivityLog: true);
+
+    private void Save(long taskId, string kind, string reference, string json, bool fromActivityLog = false)
     {
         using var db = Open(SqliteOpenMode.ReadWrite);
         using var cmd = db.CreateCommand();
@@ -78,8 +95,16 @@ public sealed partial class TaskExpenseJournal(string databasePath)
                 TaskId INTEGER NOT NULL REFERENCES Disbursements(Id), Kind TEXT NOT NULL,
                 Reference TEXT NOT NULL, Detail TEXT NOT NULL, PRIMARY KEY(TaskId,Kind,Reference));
             INSERT INTO TaskExpenseEvidence(TaskId,Kind,Reference,Detail) VALUES($id,$kind,$ref,$detail)
-            ON CONFLICT(TaskId,Kind,Reference) DO UPDATE SET Detail=excluded.Detail;
-            """;
+            ON CONFLICT(TaskId,Kind,Reference) DO UPDATE SET
+            """ + (fromActivityLog ? """
+
+                Detail=json_patch(TaskExpenseEvidence.Detail,excluded.Detail)
+                WHERE COALESCE(json_extract(TaskExpenseEvidence.Detail,'$.QuotedSun'),0)=0
+                  AND COALESCE(json_extract(TaskExpenseEvidence.Detail,'$.ConfirmedZeroQuote'),0)=0
+                  AND (json_extract(excluded.Detail,'$.QuotedSun')>0 OR json_extract(excluded.Detail,'$.ConfirmedZeroQuote')=1)
+                  AND json_extract(TaskExpenseEvidence.Detail,'$.PaidSun')=json_extract(excluded.Detail,'$.PaidSun')
+                  AND json_extract(TaskExpenseEvidence.Detail,'$.Owner')=json_extract(excluded.Detail,'$.Owner');
+                """ : " Detail=excluded.Detail;");
         cmd.Parameters.AddWithValue("$id", taskId);
         cmd.Parameters.AddWithValue("$kind", kind);
         cmd.Parameters.AddWithValue("$ref", reference);
@@ -92,7 +117,7 @@ public sealed partial class TaskExpenseJournal(string databasePath)
     private static partial Regex SettledOrder();
 
     /// <summary>新版日志：写明「实付 X TRX，确认报价 Y TRX」，入账取实付；台账以结构化凭据为主，这里只做兜底。</summary>
-    [GeneratedRegex(@"^代付任务 #([0-9]+) · 租赁下单成功 · ([1-9A-HJ-NP-Za-km-z]{34}) · 订单 ([^\s\p{C}]{1,128}) · [\d,.\s\u2019']+ 能量（实付 ([0-9]+(?:[.,][0-9]{1,6})?) TRX，确认报价 [0-9]+(?:[.,][0-9]{1,6})? TRX）$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^代付任务 #([0-9]+) · 租赁下单成功 · ([1-9A-HJ-NP-Za-km-z]{34}) · 订单 ([^\s\p{C}]{1,128}) · [\d,.\s\u2019']+ 能量（实付 ([0-9]+(?:[.,][0-9]{1,6})?) TRX，确认报价 ([0-9]+(?:[.,][0-9]{1,6})?) TRX）$", RegexOptions.CultureInvariant)]
     private static partial Regex SettledOrderWithActual();
 
     public static bool TryReadRentalEntry(string line, out long taskId, out TaskRentalCharge charge)
@@ -101,14 +126,27 @@ public sealed partial class TaskExpenseJournal(string databasePath)
         charge = null!;
         if (line.Length > 512 || !line.StartsWith("代付任务 #", StringComparison.Ordinal)
             || !line.Contains(" · 租赁下单成功 · ", StringComparison.Ordinal)) return false;
-        var match = SettledOrder().Match(line);
-        if (!match.Success) match = SettledOrderWithActual().Match(line);
+        var match = SettledOrderWithActual().Match(line);
+        var hasQuote = match.Success;
+        if (!hasQuote) match = SettledOrder().Match(line);
         if (!match.Success || !long.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out taskId)
-            || taskId <= 0 || !decimal.TryParse(match.Groups[4].Value.Replace(',', '.'), NumberStyles.AllowDecimalPoint,
-                CultureInfo.InvariantCulture, out var price) || price <= 0 || price > UsdtAmount.FromSun(long.MaxValue)) return false;
+            || taskId <= 0 || !TryReadSun(match.Groups[4].Value, out var paid) || (!hasQuote && paid == 0)) return false;
+        long quoted = 0;
+        if (hasQuote && !TryReadSun(match.Groups[5].Value, out quoted)) return false;
         try { _ = TronAddress.ToHex(match.Groups[2].Value); }
         catch (FormatException) { return false; }
-        charge = new(match.Groups[3].Value, match.Groups[2].Value, UsdtAmount.ToSun(price));
+        var id = match.Groups[3].Value;
+        var owner = match.Groups[2].Value;
+        charge = hasQuote ? new(id, owner, paid, quoted) : new(id, owner, paid);
+        return true;
+    }
+
+    private static bool TryReadSun(string value, out long sun)
+    {
+        sun = 0;
+        if (!decimal.TryParse(value.Replace(',', '.'), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var trx)
+            || trx > UsdtAmount.FromSun(long.MaxValue)) return false;
+        sun = UsdtAmount.ToSun(trx);
         return true;
     }
 

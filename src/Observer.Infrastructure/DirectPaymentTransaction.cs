@@ -115,6 +115,22 @@ internal static class DirectPaymentTransaction
         });
     }
 
+    /// <summary>把已签名的交易十六进制拆成 raw_data_hex 与签名列表（CatFee 无感节点 JSON 广播格式）。</summary>
+    internal static (string RawHex, string[] Signatures) SplitSigned(string txHex)
+    {
+        var raw = "";
+        var signatures = new List<string>();
+        var input = new CodedInputStream(Convert.FromHexString(txHex));
+        while (!input.IsAtEnd)
+        {
+            var tag = input.ReadTag();
+            if (tag == 10) raw = Convert.ToHexStringLower(input.ReadBytes().ToByteArray());
+            else if (tag == 18) signatures.Add(Convert.ToHexStringLower(input.ReadBytes().ToByteArray()));
+            else input.SkipLastField();
+        }
+        return (raw, signatures.ToArray());
+    }
+
     private static byte[] Encode(Action<CodedOutputStream> write)
     {
         using var buffer = new MemoryStream();

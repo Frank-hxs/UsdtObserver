@@ -5,6 +5,29 @@ namespace Observer.Infrastructure;
 
 public static class TaskExpenseStatement
 {
+    public static string FormatRentalSummary(string evidence)
+    {
+        if (evidence.Length == 0) return "";
+        decimal quoted = 0, paid = 0;
+        int count = 0, missingQuote = 0, missingPaid = 0;
+        foreach (var entry in evidence.Split('|', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var fields = entry.Split(':');
+            if (fields.Length != 2) continue;
+            count++;
+            if (long.TryParse(fields[0], NumberStyles.None, CultureInfo.InvariantCulture, out var quote)) quoted += quote;
+            else missingQuote++;
+            if (long.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out var actual)) paid += actual;
+            else missingPaid++;
+        }
+        if (count == 0) return "";
+        var quoteText = missingQuote == count ? "报价未记录" : $"预计 {Trx(quoted)} TRX";
+        if (missingQuote > 0 && missingQuote < count) quoteText = $"已知报价 {Trx(quoted)} TRX（另有 {missingQuote} 单报价未记录）";
+        var paidText = missingPaid == count ? "实付待核实" : $"实付 {Trx(paid)} TRX";
+        if (missingPaid > 0 && missingPaid < count) paidText = $"已核实实付 {Trx(paid)} TRX（另有 {missingPaid} 单实付待核实）";
+        return $"{quoteText}，{paidText}（{count} 单凭据）";
+    }
+
     public static string Format(TaskExpenseEvidence evidence, string firstHash, string secondHash, string feeHash, string destination)
     {
         var lines = new List<string>();

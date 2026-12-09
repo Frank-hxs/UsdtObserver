@@ -48,6 +48,10 @@ public sealed class DisbursementSettingsWindow : Window
         var daily = Number("主钱包每日累计上限 / USDT（UTC 日）", initial.DailyLimit);
         var fee = Number("每笔能量费上限 / TRX", initial.FeeLimitSun / 1_000_000m, "确认窗口可为本笔交易调低上限。带宽费另计。");
         var poll = Number("静默扫描间隔 / 秒（5–3600）", initial.PollSeconds);
+        var retryMax = Number("自动重试次数（0–20，0=关闭）", initial.RetryMax, "任务失败后由后台监控自动重试的次数（平台明确拒绝不重试）。");
+        var retrySeconds = Number("自动重试间隔 / 秒（10–3600）", initial.RetrySeconds, "每次自动重试之间的等待时间。");
+        var confirmWait = Number("确认等待时长 / 秒（30–3600，建议 180）", initial.ConfirmTimeoutSeconds,
+            "广播后等待链上固化回执的时长；到期仍无回执会停在待核实（可重新确认恢复）。");
 
         panel.Children.Add(new TextBlock { Text = "金额模式", Foreground = System.Windows.Media.Brushes.LightSteelBlue, Margin = new Thickness(0, 10, 0, 4) });
         var mode = new ComboBox { Width = 260, HorizontalAlignment = HorizontalAlignment.Left };
@@ -82,6 +86,13 @@ public sealed class DisbursementSettingsWindow : Window
                 if (!decimal.TryParse(single.Text, NumberStyles.Number, CultureInfo.InvariantCulture, out var singleLimit) ||
                     !decimal.TryParse(daily.Text, NumberStyles.Number, CultureInfo.InvariantCulture, out var dailyLimit))
                     throw new FormatException("单笔和每日限额必须是数字");
+                if (!int.TryParse(retryMax.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var retryLimit) || retryLimit is < 0 or > 20)
+                    throw new FormatException("自动重试次数必须是 0–20 的整数");
+                if (!int.TryParse(retrySeconds.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var retryDelay) || retryDelay is < 10 or > 3600)
+                    throw new FormatException("自动重试间隔必须是 10–3600 的整数秒");
+                if (!int.TryParse(confirmWait.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var confirmSeconds) ||
+                    confirmSeconds is < 30 or > 3600)
+                    throw new FormatException("确认等待时长必须是 30–3600 的整数秒");
                 if (!decimal.TryParse(fee.Text, NumberStyles.Number, CultureInfo.InvariantCulture, out var feeTrx) ||
                     feeTrx <= 0m || feeTrx > 1000m || decimal.Round(feeTrx, 6) != feeTrx)
                     throw new FormatException("能量费上限须大于 0 且不超过 1000 TRX，最多支持 6 位小数");
@@ -95,7 +106,8 @@ public sealed class DisbursementSettingsWindow : Window
                     SingleLimit = singleLimit,
                     DailyLimit = dailyLimit,
                     FeeLimitSun = (long)(feeTrx * 1_000_000m),
-                    PollSeconds = p
+                    PollSeconds = p,
+                    ConfirmTimeoutSeconds = confirmSeconds
                 });
                 DialogResult = true;
             }

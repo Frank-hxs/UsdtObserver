@@ -95,6 +95,12 @@ public sealed class DisbursementStore
         }
         // 匹配地址收款观察：观察名单永久保存；到期的观察保留记录、停止查询。
         cmd.CommandText = """
+            -- 自动恢复监控：每条任务的自动重试计数与下次重试时间（与主台账解耦，避免动既有列）。
+            CREATE TABLE IF NOT EXISTS DisbursementRetries(
+                TaskId INTEGER PRIMARY KEY,
+                RetryCount INTEGER NOT NULL DEFAULT 0,
+                NextRetryUtc INTEGER NOT NULL DEFAULT 0,
+                LastError TEXT NOT NULL DEFAULT '');
             CREATE TABLE IF NOT EXISTS ReceiptWatches(
                 Id INTEGER PRIMARY KEY AUTOINCREMENT,
                 Address TEXT NOT NULL,
@@ -104,6 +110,8 @@ public sealed class DisbursementStore
                 LastCheckedUtc INTEGER NOT NULL DEFAULT 0,
                 ManuallyAdded INTEGER NOT NULL DEFAULT 0);
             CREATE INDEX IF NOT EXISTS ix_receipt_watch_address ON ReceiptWatches(Address);
+            -- 转账成功后自动加入的观察也要在「收款观察」页可见：历史遗留的自动行统一标记为可见。
+            UPDATE ReceiptWatches SET ManuallyAdded=1 WHERE ManuallyAdded=0;
             CREATE TABLE IF NOT EXISTS ReceiptPayments(
                 Id INTEGER PRIMARY KEY AUTOINCREMENT,
                 WatchId INTEGER NOT NULL,
@@ -473,6 +481,71 @@ public sealed class DisbursementStore
             });
     }
 
+    /// <summary>自动恢复监控的计数：读一条任务的自动重试状态。</summary>
+    public async Task<(int RetryCount, long NextRetryUtc, string LastError)> ReadRetryAsync(long taskId, CancellationToken token = default)
+    {
+        await using var c = await OpenAsync(token);
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT RetryCount,NextRetryUtc,LastError FROM DisbursementRetries WHERE TaskId=$t";
+        cmd.Parameters.AddWithValue("$t", taskId);
+        using var reader = await cmd.ExecuteReaderAsync(token);
+        return await reader.ReadAsync(token)
+            ? (reader.GetInt32(0), reader.GetInt64(1), reader.GetString(2))
+            : (0, 0L, "");
+    }
+
+    /// <summary>写入自动重试状态（计数、下次重试时间、错误）。</summary>
+    public async Task SaveRetryAsync(long taskId, int retryCount, long nextRetryUtc, string lastError, CancellationToken token = default)
+    {
+        await _writer.WaitAsync(token);
+        try
+        {
+            await using var c = await OpenAsync(token);
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO DisbursementRetries(TaskId,RetryCount,NextRetryUtc,LastError) VALUES($t,$n,$next,$err)
+                ON CONFLICT(TaskId) DO UPDATE SET RetryCount=excluded.RetryCount,NextRetryUtc=excluded.NextRetryUtc,LastError=excluded.LastError
+                """;
+            cmd.Parameters.AddWithValue("$t", taskId);
+            cmd.Parameters.AddWithValue("$n", retryCount);
+            cmd.Parameters.AddWithValue("$next", nextRetryUtc);
+            cmd.Parameters.AddWithValue("$err", lastError);
+            await cmd.ExecuteNonQueryAsync(token);
+        }
+        finally { _writer.Release(); }
+    }
+
+    /// <summary>任务成功后清空自动重试状态。</summary>
+    public async Task ClearRetryAsync(long taskId, CancellationToken token = default)
+    {
+        await _writer.WaitAsync(token);
+        try
+        {
+            await using var c = await OpenAsync(token);
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "DELETE FROM DisbursementRetries WHERE TaskId=$t";
+            cmd.Parameters.AddWithValue("$t", taskId);
+            await cmd.ExecuteNonQueryAsync(token);
+        }
+        finally { _writer.Release(); }
+    }
+
+    /// <summary>自动恢复监控需要处理的任务：未完成且不在等待用户确认的状态。</summary>
+    public async Task<IReadOnlyList<DisbursementRow>> PendingSupervisionAsync(CancellationToken token = default)
+    {
+        await using var c = await OpenAsync(token);
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = SelectOne + " WHERE State IN ($inprog,$first,$second,$failed,$review) ORDER BY Id DESC LIMIT 20";
+        cmd.Parameters.AddWithValue("$inprog", (int)DisbursementState.Paying);
+        cmd.Parameters.AddWithValue("$first", (int)DisbursementState.FirstPending);
+        cmd.Parameters.AddWithValue("$second", (int)DisbursementState.SecondPending);
+        cmd.Parameters.AddWithValue("$failed", (int)DisbursementState.Failed);
+        cmd.Parameters.AddWithValue("$review", (int)DisbursementState.ManualReview);
+        using var reader = await cmd.ExecuteReaderAsync(token);
+        var rows = new List<DisbursementRow>();
+        while (await reader.ReadAsync(token)) rows.Add(Read(reader));
+        return rows;
+    }
     public async Task<DisbursementRow?> FindAsync(long id, CancellationToken token = default)
     {
         await using var c = await OpenAsync(token);
@@ -686,6 +759,25 @@ public sealed class DisbursementStore
         finally { _writer.Release(); }
     }
 
+    /// <summary>最近完成任务的匹配地址（用于收款观察的自愈补录）。</summary>
+    public async Task<IReadOnlyList<(string Address, long TaskId)>> RecentCompletedMatchesAsync(TimeSpan span, CancellationToken token = default)
+    {
+        var since = DateTimeOffset.UtcNow.Subtract(span).ToUnixTimeMilliseconds();
+        await using var c = await OpenAsync(token);
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            SELECT MatchedAddress, MAX(Id) FROM Disbursements
+            WHERE State=$done AND CompletedUtc>=$since AND MatchedAddress<>'
+            GROUP BY MatchedAddress ORDER BY MAX(Id) DESC LIMIT 50
+            """;
+        cmd.Parameters.AddWithValue("$done", (int)DisbursementState.Completed);
+        cmd.Parameters.AddWithValue("$since", since);
+        using var reader = await cmd.ExecuteReaderAsync(token);
+        var rows = new List<(string, long)>();
+        while (await reader.ReadAsync(token)) rows.Add((reader.GetString(0), reader.GetInt64(1)));
+        return rows;
+    }
+
     public async Task<IReadOnlyList<ReceiptWatchRow>> ReadReceiptWatchesAsync(CancellationToken token = default)
     {
         await using var c = await OpenAsync(token);
@@ -787,6 +879,25 @@ public sealed class DisbursementStore
             return added;
         }
         finally { _writer.Release(); }
+    }
+
+    /// <summary>批量取每个观察地址最近一条收款（用于「收款观察」列表展示）。</summary>
+    public async Task<IReadOnlyDictionary<long, ReceiptPaymentRow>> ReadLatestReceiptPaymentsAsync(IReadOnlyList<long> watchIds, CancellationToken token = default)
+    {
+        var result = new Dictionary<long, ReceiptPaymentRow>();
+        if (watchIds.Count == 0) return result;
+        await using var c = await OpenAsync(token);
+        var list = string.Join(",", watchIds.Select((_, i) => "$w" + i.ToString(CultureInfo.InvariantCulture)));
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT Id,WatchId,TxHash,Sender,AmountSun,BlockTimeUtc FROM ReceiptPayments WHERE WatchId IN (" + list + ") ORDER BY BlockTimeUtc DESC,Id DESC";
+        for (var i = 0; i < watchIds.Count; i++) cmd.Parameters.AddWithValue("$w" + i.ToString(CultureInfo.InvariantCulture), watchIds[i]);
+        using var reader = await cmd.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token))
+        {
+            var row = new ReceiptPaymentRow(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2), reader.GetString(3), reader.GetInt64(4), reader.GetInt64(5));
+            result.TryAdd(row.WatchId, row);
+        }
+        return result;
     }
 
     public async Task<IReadOnlyList<ReceiptPaymentRow>> ReadReceiptPaymentsAsync(long watchId, CancellationToken token = default)
@@ -898,7 +1009,10 @@ public sealed class DisbursementStore
         SELECT Id,ObservationId,WatchLabel,CAddress,BAddress,ObservedSun,AmountSun,AmountMode,State,Error,
                MatchedAddress,KeyReference,MatchedSuffix,MatchedRegisteredUtc,FirstHash,SecondHash,FeeHash,FirstAmountSun,
                MainAddress,RentNote,FirstFeeSun,FirstNetUsage,SecondFeeSun,SecondNetUsage,FirstEnergyUsage,SecondEnergyUsage,
-               CreatedUtc,ConfirmedUtc,FirstBroadcastUtc,FirstConfirmedUtc,SecondBroadcastUtc,CompletedUtc,UpdatedUtc
+               CreatedUtc,ConfirmedUtc,FirstBroadcastUtc,FirstConfirmedUtc,SecondBroadcastUtc,CompletedUtc,UpdatedUtc,
+               COALESCE((SELECT RetryCount FROM DisbursementRetries WHERE TaskId=Id),0),
+               COALESCE((SELECT NextRetryUtc FROM DisbursementRetries WHERE TaskId=Id),0),
+               COALESCE((SELECT LastError FROM DisbursementRetries WHERE TaskId=Id),'')
         FROM Disbursements
         """;
 
@@ -909,8 +1023,8 @@ public sealed class DisbursementStore
         r.GetInt32(12), r.GetInt64(13), r.GetString(14), r.GetString(15),
         r.GetInt64(26), r.GetInt64(27), r.GetInt64(28), r.GetInt64(29), r.GetInt64(30), r.GetInt64(31), r.GetInt64(32),
         r.GetString(16), r.GetInt64(17), r.GetString(18), r.GetString(19), r.GetInt64(20), r.GetInt64(21), r.GetInt64(22), r.GetInt64(23),
-        r.GetInt64(24), r.GetInt64(25))
-        { LastWalletCheck = TaskWalletAudit.Read(r, 33) };
+        r.GetInt64(24), r.GetInt64(25), r.GetInt32(33), r.GetInt64(34), r.GetString(35))
+        { LastWalletCheck = TaskWalletAudit.Read(r, 36) };
 
     private async Task UpdateAsync(long id, CancellationToken token, string sql, Action<SqliteCommand> add)
     {

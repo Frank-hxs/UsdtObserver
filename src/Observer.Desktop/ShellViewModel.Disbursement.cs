@@ -17,8 +17,16 @@ public sealed partial class ShellViewModel
         _vault = vault;
         var ledger = new DisbursementStore(Path.Combine(Path.GetDirectoryName(_store.DatabasePath)!, "disbursements.db"));
         ledger.Initialize();
-        return new DisbursementViewModel(_store, ledger, this, WalletCatalog.SearchBestMatchAsync);
+        var model = new DisbursementViewModel(_store, ledger, this, WalletCatalog.SearchBestMatchAsync);
+        // 任务级自动恢复监控（30 秒一轮、最多 3 次重试），列表状态实时更新。
+        _supervisor = new DisbursementSupervisor(ledger, CreateDisbursementPayment,
+            () => _store.Connection(Chain.Tron), new TronTransferClient(new HttpClient { Timeout = TimeSpan.FromSeconds(15) }),
+            () => { if (SelectedTab == ShellTabs.Disbursement) _ = model.RefreshAsync(); });
+        _supervisor.Start();
+        return model;
     }
+
+    private DisbursementSupervisor? _supervisor;
 
     /// <summary>
     /// 组装一次两跳执行所需的支付服务。需要 MySQL 主钱包库与直付配置（与「转账记录」同一套）；

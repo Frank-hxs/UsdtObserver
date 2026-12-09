@@ -56,6 +56,9 @@ public sealed class DisbursementViewModel : BindableModel
             else _ = _shell.WalletTransfers.RefreshTaskHistoryIfVisibleAsync();
         });
         RefreshCommand = new AsyncCommand(RefreshAsync, Report);
+        ExecuteAllCommand = new AsyncCommand(ExecuteAllPendingAsync, Report);
+        EnqueuePendingCommand = new AsyncCommand(EnqueuePendingAsync, Report);
+        InsertTestTasksCommand = new AsyncCommand(InsertTestTasksAsync, Report);
         Payments = shell.WalletTransfers;
         Payments.ReadPaymentLimits = token => Task.Run(async () =>
         {
@@ -134,6 +137,12 @@ public sealed class DisbursementViewModel : BindableModel
           (row.CompletedUtc > 0 ? $"完成时间：{row.CompletedTime}" : "");
 
     public ICommand RefreshCommand { get; }
+    /// <summary>把当前列表里所有「待确认」任务逐条自动执行（测试用；跳过打开确认窗，沿用各自金额与设置里的费用上限）。</summary>
+    public ICommand ExecuteAllCommand { get; }
+    /// <summary>「立即加入待办」：把当前收款观察直接登记成静默代付任务（待确认），不用等下一轮观察。</summary>
+    public ICommand EnqueuePendingCommand { get; }
+    /// <summary>把 4 条测试任务（写死）直接写入代付台账为「待确认」，打开即可测试。</summary>
+    public ICommand InsertTestTasksCommand { get; }
     public WalletTransferHistoryViewModel Payments { get; }
     public ICommand ConfirmCommand { get; }
     public ICommand CancelCommand { get; }
@@ -175,6 +184,119 @@ public sealed class DisbursementViewModel : BindableModel
     }
 
     public Task RefreshAsync() => _shutdownRequested ? Task.CompletedTask : _refreshWork = Pages.RefreshAsync();
+
+    /// <summary>一键执行：对当前列表里的待确认任务逐条启动确认执行（无弹窗），每条独立登记、失败不影响其他条。</summary>
+    private async Task ExecuteAllPendingAsync()
+    {
+        if (_shutdownRequested) return;
+        var rows = Pages.Rows.Where(r => r.State == DisbursementState.AwaitingConfirmation).ToArray();
+        if (rows.Length == 0) { Status = "当前列表没有待确认的任务。"; return; }
+        var options = _ledger.Settings();
+        App.LogActivity($"一键执行 · 待确认 {rows.Length} 条 · 每条金额 {string.Join("、", rows.Select(r => r.Amount.ToString("0.######"))) } USDT · 费用上限 {options.FeeLimitSun / 1_000_000m:0.######} TRX");
+        Status = $"已入队 {rows.Length} 条任务，每 3 秒开始一条（并发执行）……";
+        foreach (var row in rows)
+        {
+            if (_shutdownRequested) break;
+            _ = RunBatchItemAsync(row, options);
+            await Task.Delay(3000).ConfigureAwait(true);
+        }
+    }
+
+    private async Task InsertTestTasksAsync()
+    {
+        if (_shutdownRequested) return;
+        // 写死的 4 条测试任务（C / B / C 收到 / 匹配地址），直接入台账为待确认。
+        var seeds = new (long ObservationId, string C, string B, decimal Received, string Matched)[]
+        {
+            (9_190_089, "TTJZ4EyMpeE1shq86sWFTSTSMXrpyvs8dr", "TG9ekEGmvtwtx28aYGj2VxD31VCo5agJEt", 2.172766m, "TCeHeenp2s97MXQcbRSuHw4EoKZ8zLs8dr"),
+            (9_191_100, "TLmCGLvorqSKcnVmASyY3sZ5nfbUr545tL", "TRcr7iLpDW6yCm3ku37C2LGobYcAMX2JHP", 1.01m, "TKpndDCfWbUrMZTEJgsGw9LQJmXK8T45tL"),
+            (9_191_102, "TFX6Ym3cSgA8TAgnhJoGp6FrD27Bt2sq7a", "TCDAHEtLPAqA8ygkywxhqsR5ER2pABeuwe", 2.01m, "TUMi8b94qf1Jop9sQBEiDwYMSJyKgCsq7a"),
+            (9_190_094, "TYkDGUngtKMehX3deW7hVFuFEcC24Lvxny", "TGkefEBiQCrGHB83omT6uxmzt7GwwDH4AS", 0.649539m, "TV6BBSDEHPi1RCf6zNb5VneX6phXtZvxny")
+        };
+        var options = _ledger.Settings();
+        var added = 0;
+        foreach (var seed in seeds)
+        {
+            try
+            {
+                if (await _ledger.RecordAsync(seed.ObservationId, "手动测试", seed.C, seed.B,
+                        UsdtAmount.ToSun(seed.Received), UsdtAmount.ToSun(0.1m), DisbursementAmountMode.Fixed,
+                        CancellationToken.None, DisbursementState.Unmatched).ConfigureAwait(true) == false)
+                {
+                    App.LogActivity($"测试任务 #观察 {seed.ObservationId} 已在台账中，跳过");
+                    continue;
+                }
+                var taskId = (await Task.Run(() => _ledger.FindByObservation(seed.ObservationId)))?.Id
+                    ?? throw new InvalidOperationException("测试任务写入后未能在台账中找到");
+                await _ledger.ApplyMatchAsync(taskId, seed.Matched, "", 4,
+                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), DisbursementState.AwaitingConfirmation, "", CancellationToken.None).ConfigureAwait(true);
+                added++;
+                App.LogActivity($"测试任务 · 已加入 任务 #{taskId} · C {seed.C} · 匹配 {seed.Matched}");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                App.LogActivity($"测试任务 · 观察 {seed.ObservationId} 加入失败 · {ex.GetType().Name} · {ex.Message}");
+            }
+        }
+        Status = $"已加入测试任务 {added} 条（待确认）。";
+        await RefreshAsync();
+    }
+
+    private async Task EnqueuePendingAsync()
+    {
+        if (_shutdownRequested) return;
+        Status = "正在把当前收款观察加入待办……";
+        var (queued, misses, errors) = await _engine.EnqueuePendingAsync(CancellationToken.None);
+        Status = $"已加入待办 {queued} 条" + (misses > 0 ? $" · 未找到匹配地址 {misses} 条" : "") + (errors > 0 ? $" · 出错 {errors} 条" : "") + "。";
+        await RefreshAsync();
+    }
+
+    // 同一主钱包同一时刻只跑一笔：能量/带宽是共享资源，并行两笔会出现"前一笔校验通过、广播时能量被另一笔吃掉"。
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> ExecutionGates =
+        new(StringComparer.Ordinal);
+
+    private static async Task<DisbursementPaymentOutcome> ExecuteSerializedAsync(DisbursementPaymentWiring payment, DisbursementRow row,
+        decimal amount, long feeLimitSun, DisbursementPreflight? approved, string main)
+    {
+        var gate = ExecutionGates.GetOrAdd(main, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            return await Task.Run(() => payment.Service.ExecuteAsync(row, amount, feeLimitSun, CancellationToken.None, approved)).ConfigureAwait(false);
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task RunBatchItemAsync(DisbursementRow row, DisbursementOptions options)
+    {
+        if (!TryBeginExecution(row.Id)) return;
+        try
+        {
+            var payment = _shell.CreateDisbursementPayment(row);
+            if (payment == null) { App.LogActivity($"一键执行 · 任务 #{row.Id} 跳过：主钱包/直付配置不可用"); return; }
+            var preference = await payment.Direct.CurrentWalletAsync(CancellationToken.None);
+            if (preference.Wallet == null) { App.LogActivity($"一键执行 · 任务 #{row.Id} 跳过：未指定默认转出主钱包"); return; }
+            DisbursementPreflight? preflight = null;
+            try { preflight = await payment.Service.PreflightAsync(row, row.Amount, options.FeeLimitSun, CancellationToken.None); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { App.LogActivity($"一键执行 · 任务 #{row.Id} 预检读取失败 · {ex.Message}"); }
+            if (preflight is { HasError: true })
+            {
+                App.LogActivity($"一键执行 · 任务 #{row.Id} 未通过预检，跳过：{preflight.Error}");
+                return;
+            }
+            var outcome = await Task.Run(() => payment.Service.ExecuteAsync(row, row.Amount, options.FeeLimitSun, CancellationToken.None, preflight));
+            App.LogActivity($"一键执行 · 任务 #{row.Id} · {(row with { State = outcome.State }).StateText} · {outcome.Message}");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            App.LogActivity($"一键执行 · 任务 #{row.Id} 异常 · {ex.GetType().Name} · {ex.Message}");
+        }
+        finally
+        {
+            EndExecution(row.Id);
+            if (_shell.SelectedTab == ShellTabs.Disbursement) await RefreshAsync();
+        }
+    }
 
     private int RunningCount { get { lock (_runningLock) return _running.Count; } }
 
@@ -247,6 +369,9 @@ public sealed class DisbursementViewModel : BindableModel
             var preference = await payment.Direct.CurrentWalletAsync(CancellationToken.None);
             if (preference.Wallet == null)
             { Status = "请先在「主钱包」页指定默认转出主钱包"; return; }
+            // 波场伴侣基础版带宽保护：每次执行前确认已开启（平台不可用时不阻塞转账，只记日志）。
+            // UI 流程必须留在 UI 线程：这里不能 ConfigureAwait(false)，否则后续创建确认窗会抛 STA 异常。
+            await EnsureBandwidthGuaranteeAsync(preference.Wallet.Address);
 
             DisbursementPreflight? preflight = null;
             try
@@ -304,7 +429,7 @@ public sealed class DisbursementViewModel : BindableModel
             }
             catch (Exception ex)
             {
-                await MarkByProgressAsync(row.Id, "执行中断：" + ex.GetType().Name + "；已广播的交易请按哈希核实");
+                await MarkByProgressAsync(row.Id, "执行中断：" + ex.Message);
                 App.LogActivity($"代付任务 #{row.Id} · 执行中断 · {OperationDiagnostics.DatabaseFailure(ex)}");
                 Status = "执行中断，可在「转账记录 → 代付记录」核对最新进度。";
                 return;
@@ -384,7 +509,29 @@ public sealed class DisbursementViewModel : BindableModel
         catch (FormatException ex) { Status = ex.Message; }
     }
 
-    private void Report(Exception ex) { App.Log(ex); Status = "当前操作未完成：" + ex.GetType().Name; }
+    private void Report(Exception ex)
+    {
+        App.Log(ex);
+        var firstFrame = ex.StackTrace?.Split(new[] { (char)10 }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "";
+        Status = "当前操作未完成：" + ex.GetType().Name + " · " + ex.Message + (firstFrame.Length > 0 ? " · " + firstFrame : "");
+        App.LogActivity("执行入口异常 · " + ex.GetType().Name + " · " + ex.Message);
+    }
+
+    /// <summary>确认执行前确保主钱包的 CatFee 波场伴侣「带宽保护」已开启；失败只写日志，不阻塞转账。</summary>
+    private async Task EnsureBandwidthGuaranteeAsync(string address)
+    {
+        try
+        {
+            var credentials = new CatFeeCredential(new ApplicationPaths(AppContext.BaseDirectory).ConfigurationDirectory).Read();
+            var mate = await Task.Run(() => CatFeeMateApi.Live.EnsureBandwidthGuaranteeAsync(address, credentials, CancellationToken.None), CancellationToken.None);
+            if (mate.Message.Length > 0) App.LogActivity("波场伴侣 · " + mate.Message);
+            else App.LogActivity($"波场伴侣 · 带宽保护已开启（{address} · {mate.Status}）");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            App.LogActivity("波场伴侣 · 带宽保护检查失败：" + ex.Message);
+        }
+    }
 
     /// <summary>确认执行不等整个两跳跑完：立刻返回，让用户可以继续选择其他任务并行执行。</summary>
     private Task LaunchConfirmAsync(DisbursementRow? row)

@@ -18,25 +18,7 @@ public sealed record TaskTransferResult(long Id, DisbursementState State, string
     private static string Trx(long sun) => UsdtAmount.SunText(sun);
     private static string Short(string address) => address.Length <= 14 ? address : address[..7] + "…" + address[^6..];
     /// <summary>结构化租赁凭据：预计报价与平台实付（取回执凭据，不读日志文案）。</summary>
-    public string RentSummary
-    {
-        get
-        {
-            if (RentalEvidence.Length == 0) return "";
-            long quoted = 0, paid = 0;
-            var count = 0;
-            foreach (var item in RentalEvidence.Split('|', StringSplitOptions.RemoveEmptyEntries))
-            {
-                var parts = item.Split(':');
-                if (parts.Length != 2) continue;
-                if (long.TryParse(parts[0], out var q)) quoted += q;
-                if (long.TryParse(parts[1], out var p)) paid += p;
-                count++;
-            }
-            return count == 0 ? "" :
-                $"预计 {UsdtAmount.SunText(quoted)} TRX，实付 {UsdtAmount.SunText(paid)} TRX（{count} 单凭据）";
-        }
-    }
+    public string RentSummary => TaskExpenseStatement.FormatRentalSummary(RentalEvidence);
     /// <summary>列表行显示的转账路径：主钱包 → 匹配地址 → C。</summary>
     public string PathSummary => MatchedAddress.Length == 0
         ? Recipient : $"{Short(MainAddress)} → {Short(MatchedAddress)} → {Short(Recipient)}";
@@ -86,7 +68,9 @@ public sealed record TaskTransferResult(long Id, DisbursementState State, string
         !HasSubmission && FirstConfirmedUtc == 0 && (State is DisbursementState.Failed or DisbursementState.InsufficientFunds
             or DisbursementState.FeeShortage or DisbursementState.Cancelled) ? "台账未记录已受理的交易哈希" : "",
         FirstConfirmedUtc > 0 ? "第一笔已有确认记录" : "",
-        FirstCostLine, SecondCostLine, RentSummary.Length > 0 ? "能量方案　" + RentSummary : RentNote.Length > 0 ? "能量方案　" + RentNote : "",
+        FirstCostLine, SecondCostLine,
+        RentNote.Length > 0 ? "能量方案　" + RentNote : "",
+        RentSummary is { Length: > 0 } summary ? "平台租金　" + summary : "",
         FirstHash.Length > 0 ? "第一笔哈希　" + FirstHash : "",
         SecondHash.Length > 0 ? "第二笔哈希　" + SecondHash : "",
         FeeHash.Length > 0 ? "费用交易哈希　" + FeeHash : "", Note,

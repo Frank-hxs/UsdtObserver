@@ -65,6 +65,26 @@ internal sealed class CatFeeApi(HttpClient http, TimeProvider? clock = null)
         return height;
     }
 
+    /// <summary>报价查询：瞬时失败（111/113/超时/网络）自动重试一次；鉴权、限流、IP 类错误直接抛出，不做无意义重试。</summary>
+    // 鉴权/限流/IP/参数类错误不重试：重试也不会有不同结果，还会触发平台限流。
+    private static bool IsFatalRejection(string message) =>
+        message.Contains("101", StringComparison.Ordinal) || message.Contains("106", StringComparison.Ordinal) ||
+        message.Contains("107", StringComparison.Ordinal) || message.Contains("201", StringComparison.Ordinal) ||
+        message.Contains("签名", StringComparison.Ordinal) || message.Contains("IP", StringComparison.Ordinal);
+
+    internal async Task<long> EstimateWithRetryAsync(int energy, CatFeeCredentials credentials, CancellationToken ct)
+    {
+        try
+        {
+            return await EstimateAsync(energy, credentials, ct).ConfigureAwait(false);
+        }
+        catch (Exception first) when (first is not OperationCanceledException && !IsFatalRejection(first.Message))
+        {
+            await Task.Delay(800, ct).ConfigureAwait(false);
+            return await EstimateAsync(energy, credentials, ct).ConfigureAwait(false);
+        }
+    }
+
     internal async Task<long> EstimateAsync(int energy, CatFeeCredentials credentials, CancellationToken ct)
     {
         var data = await SendAsync(HttpMethod.Get, "/v1/estimate", ResourceQuery(energy), credentials, ct).ConfigureAwait(false);

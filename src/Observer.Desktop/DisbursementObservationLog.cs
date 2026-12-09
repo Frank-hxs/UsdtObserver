@@ -88,6 +88,37 @@ internal sealed class DisbursementObservationLog(
     }
 
     /// <summary>匹配一条新观察：后 4 位门槛 + 最长连续后缀优先，同长取注册最早；命中后升格进任务台账，未命中留在本次运行的观察里。</summary>
+    /// <summary>「立即加入待办」：不等下一轮观察，把当前可登记的收款观察直接登记成静默代付任务（待确认）。</summary>
+    internal async Task<(int Queued, int Misses, int Errors)> EnqueuePendingAsync(CancellationToken token)
+    {
+        var options = ledger.Settings();
+        var captured = History.Capture(observations.StrictQuietPage("", options.WindowMinutes, null, token).Rows, options);
+        int queued = 0, misses = 0, errors = 0;
+        foreach (var row in captured)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                switch (await MatchRowAsync(row, options, token))
+                {
+                    case LookupResult.NoCandidate: misses++; break;
+                    case LookupResult.ReadError: errors++; break;
+                    case LookupResult.Queued: queued++; break;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                errors++;
+                var detail = "任务登记未完成：" + OperationDiagnostics.DatabaseFailure(ex);
+                History.LookupFailed(row.ObservationId, detail);
+                App.LogActivity($"观察 #{row.ObservationId} {detail}");
+            }
+        }
+        App.LogActivity($"立即加入待办 · 检查 {captured.Count} 条 · 已加入 {queued} · 未找到地址 {misses} · 出错 {errors}");
+        Changed?.Invoke();
+        return (queued, misses, errors);
+    }
+
     private async Task<LookupResult> MatchRowAsync(StrictQuietRow row, DisbursementOptions options, CancellationToken token)
     {
         DisbursementCandidate? candidate;

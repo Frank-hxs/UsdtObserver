@@ -37,6 +37,11 @@ public sealed class DisbursementPaymentService(
     /// <summary>决策与订单留痕：租赁下单、委托到账、广播前的费用方案都写入活动日志，供事后对账。</summary>
     public Action<string>? ActivityLog { get; init; }
 
+    // 同一主钱包的执行串行化：两跳共用主钱包的能量/带宽，多个任务同时跑会互相抢能量（一个校验通过、另一个广播时能量已被吃掉）。
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> TaskLocks =
+        new(StringComparer.Ordinal);
+    private static SemaphoreSlim TaskLock(string owner) => TaskLocks.GetOrAdd(owner, _ => new SemaphoreSlim(1, 1));
+
     private const decimal UnknownFeeFallbackTrx = 30m;
     private const decimal FeeMargin = 1.5m;
 
@@ -111,6 +116,9 @@ public sealed class DisbursementPaymentService(
             var first = DisbursementHopPreview.FromFees(firstFees);
             var second = DisbursementHopPreview.FromFees(secondFees);
             var firstDecision = await DecideFirstHopAsync(firstFees, mainTrx, feeLimitSun, token).ConfigureAwait(false);
+            // 确认时把「执行中能量不够可按报价补租」一并授权（按本笔全额能量计算上限），避免执行时弹回重新确认。
+            var firstAutoRent = firstDecision?.Action == EnergyPaymentAction.Rent || firstFees is not { EnergyUsed: > 0 }
+                ? null : await RentAllowanceAsync(firstFees.EnergyUsed!.Value, token).ConfigureAwait(false);
             // 匹配地址首次使用：优先按「激活 → 租能量 → 首笔多转 0.01 留存」准备；租赁不便宜或报价不可用时退回燃烧补款。
             var (prepareRentLots, prepareRentEnergy, prepareRentTrx) = fresh
                 ? await PlanFreshRentalAsync(hop2EnergyNeed, burnEstimate, token).ConfigureAwait(false)
@@ -124,8 +132,10 @@ public sealed class DisbursementPaymentService(
                         "匹配地址尚未在链上激活，按同合约转账的实测能量与费用燃烧；第一笔到账后第二笔前会重新核实")
                     : await DecideAsync(secondFees, token).ConfigureAwait(false);
 
+            var secondAutoRent = secondDecision?.Action == EnergyPaymentAction.Rent || secondFees is not { EnergyUsed: > 0 }
+                ? null : await RentAllowanceAsync(secondFees.EnergyUsed!.Value, token).ConfigureAwait(false);
             var supplement = TrxFeeSupplement.Review(secondDecision, secondFees, BurnNeed(secondDecision, feeLimitSun),
-                matchedTrx, mainTrx, row.FeeHash.Length > 0);
+                matchedTrx, mainTrx, row.FeeHash.Length > 0, platformPaysBandwidth: DirectPaymentService.SeamlessEndpoint != null);
             var errors = new List<string>();
             if (supplement.HoldReason.Length > 0) errors.Add(supplement.HoldReason);
             if (firstDecision?.RequiresCostReview == true || secondDecision?.RequiresCostReview == true)
@@ -155,7 +165,9 @@ public sealed class DisbursementPaymentService(
                 else if (trx < reserve + fund)
                 {
                     firstReserveIssue = DescribeFirstReserve(firstFees, reserve, fund, trx);
-                    errors.Add(firstReserveIssue);
+                    // 配置了 CatFee 无感节点时带宽由平台承担：主钱包 TRX 不足只作提示，不再拦截签名。
+                    if (DirectPaymentService.SeamlessEndpoint == null) errors.Add(firstReserveIssue);
+                    else Log("主钱包 TRX 不足带宽费，已按无感节点广播放行（带宽由平台承担）");
                 }
             }
             // 第一笔模拟被节点明确否决（REVERT 等）或读取失败：都不得产生任何支出（激活款、租金、广播一律不发生）。
@@ -266,7 +278,8 @@ public sealed class DisbursementPaymentService(
             long ApprovedSupplement(ChainFacts facts, EnergyPaymentDecision? decision)
             {
                 var supplement = TrxFeeSupplement.Review(decision, facts.SecondFees, BurnNeed(decision, feeLimitSun),
-                    facts.MatchedTrx, facts.MainTrxSun is { } payer ? UsdtAmount.FromSun(payer) : null, alreadyFunded);
+                    facts.MatchedTrx, facts.MainTrxSun is { } payer ? UsdtAmount.FromSun(payer) : null, alreadyFunded,
+                    platformPaysBandwidth: DirectPaymentService.SeamlessEndpoint != null);
                 return supplement.ApprovedSun(approvedFees, row, main, amount);
             }
 
@@ -293,7 +306,33 @@ public sealed class DisbursementPaymentService(
                     }
                     else
                     {
-                        throw new TimeoutException("第一笔交易仍未出现已固化回执；请稍后按哈希核实 " + firstHashNow);
+                        // 等待时长用完后，再在 30 秒窗口内每 10 秒复查一次回执（共 3 次）；仍无回执才按“交易已死”处理。
+                        long? recheck = null;
+                        for (var probe = 0; probe < 3 && recheck == null; probe++)
+                        {
+                            await Task.Delay(TimeSpan.FromSeconds(10), token).ConfigureAwait(false);
+                            recheck = await direct.ReadConfirmedBlockAsync(node, firstHashNow, main, row.MatchedAddress, firstHopAmount, token).ConfigureAwait(false);
+                        }
+                        if (recheck is { } lateHeight)
+                        {
+                            Log($"第一笔滞后上链（区块 {lateHeight}），按已确认继续");
+                            await ledger.FirstConfirmedAsync(row.Id, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), resumeFee, resumeNet, "第一笔：滞后确认（原交易）", resumeEnergy, token).ConfigureAwait(false);
+                            firstConfirmed = true;
+                        }
+                        else
+                        {
+                            // 只有「签名有效期已过」的旧交易才允许作废重发（交易签名的 expiration = 广播后 120 秒）。
+                            var expiresAt = (row.FirstBroadcastUtc > 0 ? row.FirstBroadcastUtc : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
+                                + 120_000 + 5_000;
+                            if (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < expiresAt)
+                            {
+                                throw new TimeoutException("第一笔仍未确认，但它的签名有效期（120 秒）尚未结束，不能作废重发（避免重复转账）；" +
+                                    "请稍后按哈希核实 " + firstHashNow + "，或在有效期过后再点一次确认执行。");
+                            }
+                            Log("第一笔旧交易已过期未上链，已作废并按新交易重发");
+                            await ledger.ResetFirstAsync(row.Id, token).ConfigureAwait(false);
+                            firstHashNow = "";
+                        }
                     }
                 }
                 if (!firstConfirmed)
@@ -358,8 +397,8 @@ public sealed class DisbursementPaymentService(
                     try
                     {
                         // 先核对确认范围（租金不得超过确认价），全部通过后才允许任何外部支出。
-                        EnergyPaymentDecision.CheckApproval(main, approvedFees?.MainAddress, approvedFees?.FirstEnergy.Decision, firstDecision, "第一笔签名前复核");
-                        EnergyPaymentDecision.CheckApproval(row.MatchedAddress, approvedFees?.MatchedAddress, approvedFees?.SecondEnergy.Decision, secondPlan, "第二笔签名前复核");
+                        EnergyPaymentDecision.CheckApproval(main, approvedFees?.MainAddress, approvedFees?.FirstEnergy.Decision, firstDecision, "第一笔签名前复核", approvedFees?.FirstAutoRent);
+                        EnergyPaymentDecision.CheckApproval(row.MatchedAddress, approvedFees?.MatchedAddress, approvedFees?.SecondEnergy.Decision, secondPlan, "第二笔签名前复核", approvedFees?.SecondAutoRent);
                         fundSun = ApprovedSupplement(facts, secondPlan);
                     }
                     catch (RentalQuoteChangedException change) when (row.State == DisbursementState.AwaitingConfirmation &&
@@ -397,16 +436,21 @@ public sealed class DisbursementPaymentService(
                         var message = DescribeFirstReserve(facts.FirstFees, UsdtAmount.FromSun(required - fundSun),
                             UsdtAmount.FromSun(fundSun), UsdtAmount.FromSun(trx));
                         if (facts.FirstFees is { ReadIssue.Length: > 0 } fees) message += " · " + fees.ReadIssue;
-                        await ledger.FailAsync(row.Id, message, token).ConfigureAwait(false);
-                        return new(DisbursementState.Failed, message, "", "");
+                        // 配置了无感节点时带宽费由平台承担：主钱包 TRX 不足只记日志放行，不再判失败。
+                        if (DirectPaymentService.SeamlessEndpoint != null)
+                        {
+                            Log("主钱包 TRX 不足带宽费，已按无感节点广播放行（带宽由平台承担）· " + message);
+                        }
+                        else
+                        {
+                            await ledger.FailAsync(row.Id, message, token).ConfigureAwait(false);
+                            return new(DisbursementState.Failed, message, "", "");
+                        }
                     }
                     // 广播前的费用方案留痕：第一笔能量决策、预留、费用补充，与订单日志一起构成对账凭据。
+                    var dustSent = false;   // 只有真的发出激活转账才在摘要里写「激活」，补款顺带激活不算另付。
                     Log($"第一笔能量方案 · {firstDecision?.Action.ToString() ?? "未知"} · {firstDecision?.Reason}");
                     Log($"第一笔预留 {UsdtAmount.SunText(required - fundSun)} TRX；费用补充 {UsdtAmount.SunText(fundSun)} TRX；主钱包可用 {UsdtAmount.SunText(facts.MainTrxSun.GetValueOrDefault())} TRX");
-                    var dustSent = false;   // 只有真的发出激活转账才在摘要里写「激活」，补款顺带激活不算另付。
-                    // 费用上限在第一笔任何支出（租赁、激活、补款）之前核对：不够就停，绝不出现「已扣款却说未新增扣款」。
-                    ConfirmedFeeLimit(feeLimitSun, facts.FirstFees);
-                    // 主钱包这一跳的租赁必须在任何支出（激活、费用补充）之前完成：
                     // 平台拒绝新单或委托未到账时立刻停，绝不先花掉 1.1 TRX 的激活手续费再失败。
                     if (rentedFirst) await RentForHopAsync(row.Id, main, firstDecision!, rentalNotes, token).ConfigureAwait(false);
                     if (rentLots > 0)
@@ -471,7 +515,25 @@ public sealed class DisbursementPaymentService(
                     }
                     else
                     {
-                        throw new TimeoutException("第一笔已广播但未在期限内确认；请按哈希人工核实 " + firstSigned.Hash);
+                        // 交易未上链：用同一笔已签名交易重发一次（同一 txid，不会双花），再等一轮；仍无回执才判待核实。
+                        Log("第一笔未在期限内确认，用同一笔交易重发一次");
+                        await direct.BroadcastAsync(node, firstSigned, token, "第一笔 USDT（重发）", main).ConfigureAwait(false);
+                        var (retryHeight, retryFailure, retryFee, retryNet, retryEnergy) = await PollUsdtAsync(node, firstSigned.Hash, main, row.MatchedAddress, firstAmountSun, deadline, token).ConfigureAwait(false);
+                        if (retryHeight != null)
+                        {
+                            await ledger.FirstConfirmedAsync(row.Id, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), retryFee, retryNet, "", retryEnergy, token).ConfigureAwait(false);
+                            firstConfirmed = true;
+                        }
+                        else if (retryFailure != null)
+                        {
+                            var message2 = "第一笔链上执行失败：" + retryFailure + "；可重新确认执行";
+                            await ledger.FailAsync(row.Id, message2, token).ConfigureAwait(false);
+                            return new(DisbursementState.Failed, message2, firstSigned.Hash, "");
+                        }
+                        else
+                        {
+                            throw new TimeoutException("第一笔已广播两次仍未在期限内确认；请按哈希人工核实 " + firstSigned.Hash + "。再次确认执行时，若该交易已过期未上链会自动作废并重发。");
+                        }
                     }
                 }
             }
@@ -491,14 +553,14 @@ public sealed class DisbursementPaymentService(
                 if (matchedRentedPlan is { } rentedPlan)
                 {
                     // 首次准备已在第一笔前租好能量：沿用确认方案，不重复租赁、不重新决策。
-                    EnergyPaymentDecision.CheckApproval(row.MatchedAddress, approvedFees?.MatchedAddress, approvedFees?.SecondEnergy.Decision, rentedPlan, "第二笔签名前复核");
+                    EnergyPaymentDecision.CheckApproval(row.MatchedAddress, approvedFees?.MatchedAddress, approvedFees?.SecondEnergy.Decision, rentedPlan, "第二笔签名前复核", approvedFees?.SecondAutoRent);
                     secondDecision = rentedPlan;
                     fundSun = ApprovedSupplement(facts, rentedPlan);
                 }
                 else
                 {
                     secondDecision = await DecideAsync(facts.SecondFees, token).ConfigureAwait(false);
-                    EnergyPaymentDecision.CheckApproval(row.MatchedAddress, approvedFees?.MatchedAddress, approvedFees?.SecondEnergy.Decision, secondDecision, "第二笔签名前复核");
+                    EnergyPaymentDecision.CheckApproval(row.MatchedAddress, approvedFees?.MatchedAddress, approvedFees?.SecondEnergy.Decision, secondDecision, "第二笔签名前复核", approvedFees?.SecondAutoRent);
                     fundSun = ApprovedSupplement(facts, secondDecision);
                     if (secondDecision?.Action == EnergyPaymentAction.Rent)
                     {
@@ -535,9 +597,16 @@ public sealed class DisbursementPaymentService(
                             : secondDecision is { BurnTrx: > 0 } burn ? $"燃烧（估值 {burn.BurnTrx:0.######} TRX）" : "费用未知")
                         + (fundSun > 0 ? $"，费用补充 {UsdtAmount.SunText(fundSun)} TRX" : "");
                     await ledger.CompleteAsync(row.Id, secondFee, secondNet, secondNote, secondEnergy, token).ConfigureAwait(false);
-                    // 转账成功：自动把匹配地址加入「收款观察」，观察它之后是否有款转入。
-                    try { await ledger.EnsureReceiptWatchAsync(row.MatchedAddress, $"任务 #{row.Id}", 24, token).ConfigureAwait(false); }
-                    catch (Exception ex) when (ex is InvalidOperationException or IOException or Microsoft.Data.Sqlite.SqliteException) { }
+                    // 转账成功：自动把匹配地址加入「收款观察」；不传执行 token（取消也不能跳过），失败必须写日志。
+                    try
+                    {
+                        var addedWatch = await ledger.EnsureReceiptWatchAsync(row.MatchedAddress, $"任务 #{row.Id}", 24, CancellationToken.None).ConfigureAwait(false);
+                        Log($"收款观察 · {(addedWatch ? "已加入" : "已在名单中")} {row.MatchedAddress}");
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        Log($"收款观察 · 自动加入失败 {row.MatchedAddress} · {ex.GetType().Name} · {ex.Message}");
+                    }
                     var feeNote = (await Task.Run(() => ledger.Find(row.Id)).ConfigureAwait(false))?.FeeHash is { Length: > 0 } feeHash
                         ? $"；费用补充 {feeHash}" : "";
                     var rentNote = rentalNotes.Count > 0 ? $"；自动租赁 {string.Join("、", rentalNotes)}" : "";
@@ -566,6 +635,18 @@ public sealed class DisbursementPaymentService(
             }
             var recorded = ledger.Find(row.Id);
             return new(DisbursementState.ManualReview, hold.Message, recorded?.FirstHash ?? "", recorded?.SecondHash ?? "");
+        }
+        catch (Exception issue) when (issue.GetType().Name is "RentalIssue" or "CatFeeRejected" or "RentalQuoteChanged")
+        {
+            // 租赁平台的业务错误（余额不足、节点拒绝、报价变化）也要把原因写进记录，而不是只显示异常类型。
+            using var save = new CancellationTokenSource(TimeSpan.FromSeconds(7));
+            try { await ledger.MarkManualReviewAsync(row.Id, issue.Message, save.Token).ConfigureAwait(false); }
+            catch (Exception ex)
+            {
+                throw new RentalBillingHoldException(issue.Message + $" 本地任务状态写入失败（{ex.GetType().Name}），请核对租赁订单。");
+            }
+            var recorded = ledger.Find(row.Id);
+            return new(DisbursementState.ManualReview, issue.Message, recorded?.FirstHash ?? "", recorded?.SecondHash ?? "");
         }
         finally
         {
@@ -601,7 +682,10 @@ public sealed class DisbursementPaymentService(
         var extra = supplement > 0 ? $"，另需费用补充 {supplement:0.######} TRX" : "";
         var shortfall = firstReserve + supplement - available;
         var topUp = shortfall > 0 ? $"，还需补足约 {shortfall:0.######} TRX" : "";
-        return $"{source}主钱包 TRX 未达到本地预留条件。可用 {available:0.######} TRX，第一笔预留 {firstReserve:0.######} TRX{extra}{topUp}。";
+        var hint = DirectPaymentService.SeamlessEndpoint is { Length: > 0 }
+            ? ""
+            : "（也可以到「设置与维护 → CatFee 能量租赁」保存无感节点，带宽费由平台承担、主钱包无需 TRX）";
+        return $"{source}主钱包 TRX 未达到本地预留条件。可用 {available:0.######} TRX，第一笔预留 {firstReserve:0.######} TRX{extra}{topUp}{hint}。";
     }
 
     /// <summary>读取执行前双方余额与两跳费用，未取得的值保留为 null。匹配地址未激活时按零资源 + 标准能量估算处理。
@@ -683,6 +767,21 @@ public sealed class DisbursementPaymentService(
 
     /// <summary>匹配地址首次使用时的租赁方案：按第二跳真实能耗缺口租 1–N 份。报价不可用、库存/平台余额不足、
     /// 或租金不低于直接燃烧（含带宽）时返回 (0,0,0) —— 不能只看报价就认定租赁更省。</summary>
+    /// <summary>按报价计算「本笔全额能量」的租赁额度（确认时授权用）：不比较燃烧成本，只给上限。</summary>
+    private async Task<DisbursementRentAllowance?> RentAllowanceAsync(long energyNeed, CancellationToken token)
+    {
+        if (rentalQuoteAsync == null || energyNeed <= 0) return null;
+        try
+        {
+            var offer = await rentalQuoteAsync(token).ConfigureAwait(false);
+            if (offer is not { UnitEnergy: > 0, LotPrice: > 0 }) return null;
+            var lots = (int)((energyNeed - 1) / offer.UnitEnergy + 1);
+            var energy = lots * offer.UnitEnergy;
+            return new(lots, energy, lots * offer.LotPrice);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { Log("租赁报价未取得（授权额度）· " + ex.Message); return null; }
+    }
+
     private async Task<(int Lots, long Energy, decimal Trx)> PlanFreshRentalAsync(long energyNeed, decimal burnFallbackTrx, CancellationToken token)
     {
         if (rentalQuoteAsync == null) return default;
@@ -873,10 +972,10 @@ public sealed class DisbursementPaymentService(
         switch (decision.Action)
         {
             case EnergyPaymentAction.Rent:
-                // 平台租金（确认价）＋链上仍需自付的带宽费：租金不覆盖带宽，两者分开核算。
+                // 平台租金从 CatFee 平台账户扣费，不占主钱包 TRX；主钱包只需付链上带宽费（租金与激活另行核算）。
                 if (fees.BandwidthTrx is not { } rentBandwidth)
                     return (null, "第一笔网络费未知：已租能量，但缺少带宽费数值，已暂停执行。");
-                energyReserve = decision.RentTrx + rentBandwidth;
+                energyReserve = rentBandwidth;
                 break;
             case EnergyPaymentAction.UseExisting:
                 // 能量已够：唯一支出是带宽费，保留已算出的带宽费；读不到就是未核实。
